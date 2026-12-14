@@ -1,0 +1,42 @@
+keys,한국어,영어,베트남어,비고
+common.vietnam,베트남,Vietnam,Việt nam,
+enums.campaignType.sponsorship,체험단,Experience,Trải nghiệm,2026-08-28 용어 통일(협찬→체험단). 키는 sponsorship 유지 / 검수 필요 (AI 초벌 번역)
+enums.campaignType.paid_article,기자단,Press,Báo chí,2026-08-28 용어 통일(원고료→기자단). 키는 paid_article 유지 / 검수 필요 (AI 초벌 번역)
+enums.campaignType.event,이벤트,Event,Sự kiện,
+common.login,로그인,Log in,Đăng nhập,
+common.signup,회원가입,Join the membership,Tham gia thành viên,
+nav.customerCenter,고객센터,Customer service center,Hỗ trợ,헤더 길이 대응 — VI는 짧은 관용어 사용
+nav.inquiry,1:1 문의,1:1 inquiry,Hỏi đáp 1:1,
+nav.notice,공지사항,Announcement,Thông báo,
+nav.faq,자주하는 질문,Frequently asked questions,Câu hỏi thường gặp,
+enums.city.phu_quoc,푸꾸옥,Phu Quoc,Phú Quốc,
+enums.city.nha_trang,나트랑,Nha Trang,Nha Trang,
+enums.city.da_nang,다낭,Da Nang,Đà Nẵng,
+nav.recommendedCampaign,추천 캠페인,Recommendation campaign,Chiến dịch đề xuất,
+nav.terms,이용약관,Terms of use,Điều khoản sử dụng,
+nav.privacy,개인정보처리방침,Privacy policy,Chính sách bảo mật,
+common.email,이메일,Email,E-mail,
+footer.disclaimer,"이 사이트는 포트폴리오용 데모입니다. 실제로 운영되는 서비스가 아니며,
+화면에 보이는 캠페인·업체·회원 정보는 모두 가상의 데이터입니다.","This site is a portfolio demo, not a live service.
+All campaigns, businesses and members shown here are fictional.","Đây là trang demo cho portfolio, không phải dịch vụ thực tế.
+Mọi chiến dịch, doanh nghiệp và thành viên hiển thị đều là dữ liệu giả lập.",
+footer.copyright,Demo Campaign Hub · Portfolio demo,Demo Campaign Hub · Portfolio demo,Demo Campaign Hub · Portfolio demo,
+nav.myPage,마이페이지,My Page,Trang của tôi,검수 필요 (AI 초벌 번역)
+nav.adminDashboard,어드민 대시보드,Admin dashboard,Admin dashboard,헤더 길이 대응 — VI도 영어 라벨 사용(오너 요청)
+nav.brandPortal,입점사,Partner portal,Cổng đối tác,검수 필요 (AI 초벌 번역)
+nav.regionSection,지역,Region,Khu vực,검수 필요 (AI 초벌 번역)
+nav.campaignSection,캠페인,Campaign,Chiến dịch,검수 필요 (AI 초벌 번역)
+nav.search,검색,Search,Tìm kiếm,검수 필요 (AI 초벌 번역)
+common.logout,로그아웃,Log out,Đăng xuất,검수 필요 (AI 초벌 번역)
+common.menu,메뉴,Menu,Menu,검수 필요 (AI 초벌 번역)
+common.openMenu,메뉴 열기,Open menu,Mở menu,검수 필요 (AI 초벌 번역)
+common.selectLanguage,언어 선택,Select language,Chọn ngôn ngữ,검수 필요 (AI 초벌 번역)
+search.placeholder,캠페인 검색,Search campaigns,Tìm chiến dịch,검수 필요 (AI 초벌 번역)
+search.pageTitle,캠페인 검색,Search campaigns,Tìm chiến dịch,검수 필요 (AI 초벌 번역)
+search.suggestions,추천 검색어,Suggested searches,Từ khóa gợi ý,검수 필요 (AI 초벌 번역)
+search.prompt,검색어를 입력해 캠페인을 찾아보세요,Enter a keyword to find campaigns,Nhập từ khóa để tìm chiến dịch,검수 필요 (AI 초벌 번역)
+search.noResults,검색 결과가 없습니다,No results found,Không tìm thấy kết quả,검수 필요 (AI 초벌 번역)
+search.resultsFor,"""{query}"" 검색 결과","Results for ""{query}""","Kết quả cho ""{query}""",검수 필요 (AI 초벌 번역)
+search.resultsCount,{count}개의 캠페인,"{count, plural, one {# campaign} other {# campaigns}}",{count} chiến dịch,검수 필요 (AI 초벌 번역)
+search.searching,검색 중…,Searching…,Đang tìm…,검수 필요 (AI 초벌 번역)
+search.close,검색 닫기,Close search,Đóng tìm kiếm,검수 필요 (AI 초벌 번역)

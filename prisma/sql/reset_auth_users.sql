@@ -1,0 +1,12 @@
+-- DEV ONLY. Wipes the Supabase-managed auth schema users.
+--
+-- `prisma migrate reset` only resets the public schema (Prisma-managed); it
+-- leaves auth.users untouched. Over many resets this drifts: orphan auth users
+-- (no matching public.profiles) which then present as "logged in but no
+-- profile" (session resolves, profile lookup is null). Clearing auth.users as
+-- part of db:reset keeps dev in sync — db:bootstrap:accounts recreates the
+-- test users afterwards (and the trigger recreates their profiles).
+--
+-- DELETE cascades to auth.identities / auth.sessions etc. via Supabase's FKs.
+-- Never run against production.
+DELETE FROM auth.users;

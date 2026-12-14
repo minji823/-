@@ -1,0 +1,3 @@
+/* Pretendard는 self-host로 로드한다: src/app/fonts/PretendardVariable.woff2 를
+   next/font/local(app/layout.tsx)이 최적화·프리로드하고 --font-pretendard 변수를 노출.
+   theme.css의 --font-sans가 그 변수를 사용한다. (CDN import 불필요) */

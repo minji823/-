@@ -1,0 +1,40 @@
+# Resets the public demo database every day: schema, auth users, uploaded
+# files, demo accounts and seed data. Visitors can change anything with the
+# demo accounts, so this keeps the demo presentable. It also keeps a free
+# Supabase project from pausing after a week without activity.
+#
+# Repository secrets (the DEMO project only — never a real database):
+#   DATABASE_URL, DIRECT_URL, SUPABASE_URL, SUPABASE_SECRET_KEY
+# Repository variable:
+#   DEMO_RESET_ENABLED = "true"  (the job does nothing until it is set)
+name: Reset demo data
+
+on:
+  schedule:
+    - cron: '0 18 * * *' # 03:00 KST
+  workflow_dispatch:
+
+concurrency:
+  group: reset-demo
+  cancel-in-progress: false
+
+jobs:
+  reset:
+    if: vars.DEMO_RESET_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      DIRECT_URL: ${{ secrets.DIRECT_URL }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+      CHECKPOINT_DISABLE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.5
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:reset:ci

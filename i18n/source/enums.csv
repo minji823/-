@@ -1,0 +1,32 @@
+keys,한국어,영어,베트남어,비고
+enums.city.phu_quoc,푸꾸옥,Phu Quoc,Phú Quốc,
+enums.city.nha_trang,나트랑,Nha Trang,Nha Trang,
+enums.city.da_nang,다낭,Da Nang,Đà Nẵng,
+enums.campaignType.sponsorship,체험단,Experience,Trải nghiệm,2026-08-28 용어 통일(협찬→체험단). 키는 sponsorship 유지 / 검수 필요 (AI 초벌 번역)
+enums.campaignType.pro,👑 PRO,👑 PRO,👑 PRO,이모지 포함이 원칙 — 3개 언어 동일 표기
+enums.campaignType.paid_article,기자단,Press,Báo chí,2026-08-28 용어 통일(원고료→기자단). 키는 paid_article 유지 / 검수 필요 (AI 초벌 번역)
+enums.campaignType.event,이벤트,Event,Sự kiện,
+enums.paidArticleKind.simple,단순 업로드형,Upload only,Chỉ đăng bài,검수 필요 (AI 초벌 번역)
+enums.paidArticleKind.top_exposure,상단 노출 업로드형,Top-ranked upload,Đăng bài xếp hạng đầu,검수 필요 (AI 초벌 번역)
+enums.theme.accommodation,숙소,Lodging,Chỗ ở,
+enums.theme.tour_ticket,투어&티켓,Tours & Tickets,Các tour du lịch & vé,
+enums.theme.vehicle,차량,Vehicle,Phương tiện giao thông,
+enums.theme.food,맛집,Restaurants,Nhà hàng,
+enums.theme.massage,마사지,Massage,Mát-xa,
+enums.theme.shopping,쇼핑,Shopping,Mua sắm,
+enums.filter.all,전체,All,Tất cả,
+enums.status.active,모집 중,Recruiting,Tuyển dụng,
+enums.status.closed,마감,Closed,Đã đóng,검수 필요 (AI 초벌 번역)
+enums.role.influencer,인플루언서,Influencer,Influencer,검수 필요 (AI 초벌 번역)
+enums.role.admin,관리자,Administrator,Quản trị viên,검수 필요 (AI 초벌 번역)
+enums.role.brand,입점사,Partner,Đối tác,검수 필요 (AI 초벌 번역)
+enums.inquiryCategory.campaign_apply,캠페인 신청/선정,Application & selection,Đăng ký & tuyển chọn,검수 필요 (AI 초벌 번역)
+enums.inquiryCategory.experience_use,상품/체험 이용,Product & experience use,Sử dụng sản phẩm & trải nghiệm,검수 필요 (AI 초벌 번역)
+enums.inquiryCategory.booking_change,예약 변경/취소,Booking change & cancellation,Thay đổi & hủy đặt chỗ,검수 필요 (AI 초벌 번역)
+enums.inquiryCategory.return_content,콘텐츠 제출/가이드,Content submission & guide,Nộp nội dung & hướng dẫn,검수 필요 (AI 초벌 번역)
+enums.inquiryCategory.payment,원고료/정산,Manuscript fee & settlement,Phí bản thảo & thanh toán,검수 필요 (AI 초벌 번역)
+enums.inquiryCategory.account,계정/로그인,Account & login,Tài khoản & đăng nhập,검수 필요 (AI 초벌 번역)
+enums.inquiryCategory.etc,기타,Other,Khác,검수 필요 (AI 초벌 번역)
+enums.socialPlatform.blog,블로그,Blog,Blog,
+enums.socialPlatform.instagram,인스타그램,Instagram,Instagram,
+enums.socialPlatform.youtube,유튜브,YouTube,YouTube,

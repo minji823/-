@@ -1,0 +1,1488 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// Profile mirrors Supabase auth.users by id (UUID). Created via a DB trigger
+// or our signup handler; never inserted directly from client code.
+model Profile {
+  id              String    @id @db.Uuid
+  // Login identifier — signInWithPassword uses it and the
+  // on_auth_user_email_change trigger keeps it in sync with auth.users. Users
+  // cannot edit it from the app; `contactEmail` is the editable one.
+  email           String    @unique
+  name            String
+  // UNIQUE so "one number, one account" is enforced by the DB, not just by an
+  // app-level findFirst. Withdrawal tombstones this to NULL and Postgres treats
+  // NULLs as distinct, so withdrawn rows never collide.
+  phone           String?   @unique
+  // Where the operations team writes to. Split from `email` because that one is
+  // the login id. Not verified — the app never sends the user email, so there
+  // is no channel to prove ownership with.
+  contactEmail    String?   @map("contact_email")
+  role            Role      @default(influencer)
+  // Preferred UI language. Source of truth for logged-in users; the language
+  // switcher writes here + the NEXT_LOCALE cookie. Anonymous users use the cookie.
+  locale          Locale    @default(ko)
+  // False when the user signed up via OAuth (Kakao etc.) and hasn't yet
+  // confirmed their role/profile on /onboarding. Email+password signups
+  // set this true via signupAction since the role is chosen in the form.
+  onboarded       Boolean   @default(false) @map("onboarded")
+  // 필수 약관(이용약관 · 개인정보) 동의 시점. 약관 제5조 ①이 "약관의 내용에
+  // 동의를 하고 … 회원가입신청"을 이용계약 성립 요건으로 두므로 동의는 받아야
+  // 하는데, 받았다는 사실이 DB에 남지 않아 입증할 근거가 없었다.
+  //
+  // NULL = 아직 동의를 받지 못한 계정. 약관 동의 UI가 없던 시절에 가입했거나
+  // (카카오 가입 경로는 동의 단계 자체가 없었다) 이 컬럼이 생기기 전에 가입한
+  // 회원이다. 이들은 다음 로그인 때 동의 모달을 거친다(TermsConsentModal).
+  //
+  // 약관이 개정되면 시행일(TERMS_EFFECTIVE_AT)보다 이른 동의는 무효로 보고 다시
+  // 받는다 — 그래서 boolean이 아니라 시점이다. 버전별 동의 이력이 필요해지면
+  // 별도 ConsentLog 테이블로 옮긴다(현재는 "마지막 동의 시점"만 필요).
+  termsAgreedAt   DateTime? @map("terms_agreed_at")
+  // Soft delete (회원 탈퇴). When set, the account is withdrawn: the auth.users
+  // row is deleted (login disabled) but this profile row is kept so admins can
+  // still view the person's info. On withdrawal the live `email`/`phone` are
+  // tombstoned (email → withdrawn-<id>@deleted.campaignhub.local, phone → null) to
+  // free the UNIQUE constraints for re-signup; the originals are archived in
+  // `deletedEmail`/`deletedPhone` for admin viewing only.
+  deletedAt       DateTime? @map("deleted_at")
+  deletedEmail    String?   @map("deleted_email")
+  deletedPhone    String?   @map("deleted_phone")
+  // Admin-only fields — NEVER expose to the member (see enable_rls.sql column
+  // REVOKE + DTO boundaries). adminMemo: free-form operator note. blacklist*:
+  // display-only flag (no system enforcement — operators decide manually).
+  adminMemo       String?   @map("admin_memo")
+  blacklistedAt   DateTime? @map("blacklisted_at")
+  blacklistReason String?   @map("blacklist_reason")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  influencer   Influencer?
+  brand        Brand?
+  applications Application[]
+  inquiries    Inquiry[]
+
+  @@map("profiles")
+}
+
+enum Role {
+  influencer
+  admin
+  brand
+}
+
+enum Locale {
+  ko
+  en
+  vi
+}
+
+model Influencer {
+  id                 String   @id @db.Uuid
+  profile            Profile  @relation(fields: [id], references: [id], onDelete: Cascade)
+  // All three social URLs are optional at the column level — which one(s) an
+  // influencer must provide is decided per-campaign (Campaign.requiredSocials).
+  blogUrl            String?  @map("blog_url")
+  instagramUrl       String?  @map("instagram_url")
+  youtubeUrl         String?  @map("youtube_url")
+  blogVisitors       Int?     @map("blog_visitors")
+  blogIndex          Int?     @map("blog_index")
+  instagramFollowers Int?     @map("instagram_followers")
+  avgViews           Int?     @map("avg_views")
+  // URL 기반으로 검증·수집한 소셜 스냅샷 (플랫폼별). 공개 RSS·메타데이터·위젯에서
+  // 모은 공개 정보만 담는다(토큰 없음 — 그건 SocialConnection). 형태는
+  // VerifiedSocialMap (src/lib/domain/verified-social.ts). 내 정보 저장/새로고침
+  // 시 갱신되고, 지원자 목록의 인증 뱃지·소셜 정보 칼럼이 이 값을 읽는다.
+  verifiedSocials    Json?    @map("verified_socials")
+  // Visible to admins and to the brand of the campaign the influencer applied
+  // to. Never expose to the influencer themself (CLAUDE.md §3/§7).
+  mannerScore        Int      @default(80) @map("manner_score")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  socialConnections SocialConnection[]
+  blogOwnership     BlogOwnership?
+
+  @@map("influencers")
+}
+
+// 네이버 블로그 소유권 인증 (코드 삽입 방식). 메타데이터 스냅샷(verifiedSocials)과
+// 분리된 SSOT — 새로고침으로 스냅샷이 갱신돼도 소유권은 유지된다. 이름 옆 인증
+// 뱃지는 verifiedAt이 찍힌(=소유권 확인된) 사용자에게만 부여한다.
+//   - influencerId @unique : 1계정-1블로그 (인플루언서당 1건)
+//   - 1블로그-1소유자 : 같은 blogId를 다른 인플루언서가 인증 못 하도록 Server
+//     Action에서 검사(쌍방 1:1). verifiedAt이 null이면 코드 발급만 된 대기 상태.
+model BlogOwnership {
+  id           String     @id @default(uuid()) @db.Uuid
+  influencer   Influencer @relation(fields: [influencerId], references: [id], onDelete: Cascade)
+  influencerId String     @unique @map("influencer_id") @db.Uuid
+  blogId       String     @map("blog_id")
+  blogUrl      String     @map("blog_url")
+  // 발급된 인증 코드 (예: HUB-XXXXXX). 사용자가 블로그 소개란/글에 삽입.
+  // 인증 완료 시 null로 폐기(사용 불가 코드 처리). 발급 10분 후 만료
+  // (BLOG_OWNERSHIP_CODE_TTL_MS — 판정은 앱에서만 한다).
+  code         String?
+  codeIssuedAt DateTime?  @map("code_issued_at")
+  verifiedAt   DateTime?  @map("verified_at")
+  createdAt    DateTime   @default(now()) @map("created_at")
+  updatedAt    DateTime   @updatedAt @map("updated_at")
+
+  @@index([blogId])
+  @@map("blog_ownerships")
+}
+
+// OAuth-verified link between an influencer and one of their social accounts.
+// Distinct from the manual Influencer.blogVisitors/instagramFollowers/avgViews
+// columns, which stay the demo display source. A row is created ONLY by the
+// OAuth connect flow, which is OFF in the demo (gated by SOCIAL_OAUTH_ENABLED).
+//
+// Tokens are stored ENCRYPTED at rest (AES-256-GCM via src/lib/crypto) — never
+// plaintext (CLAUDE.md §개인정보·시크릿). RLS denies ALL direct reads on this
+// table (no SELECT policy); only server code (Prisma/postgres) touches it, and
+// token columns must never be selected into a DTO that leaves the server.
+model SocialConnection {
+  id                String         @id @default(uuid()) @db.Uuid
+  influencer        Influencer     @relation(fields: [influencerId], references: [id], onDelete: Cascade)
+  influencerId      String         @map("influencer_id") @db.Uuid
+  platform          SocialPlatform
+  // Provider's stable account id + public handle/URL — used to render "연결됨".
+  externalAccountId String         @map("external_account_id")
+  handle            String?
+  profileUrl        String?        @map("profile_url")
+  // Encrypted OAuth token blobs (base64 of iv:tag:ciphertext). refreshToken is
+  // null when the provider issues none. NEVER expose these beyond the server.
+  accessTokenEnc    String?        @map("access_token_enc")
+  refreshTokenEnc   String?        @map("refresh_token_enc")
+  tokenExpiresAt    DateTime?      @map("token_expires_at")
+  // Latest provider stats snapshot (followers/subscribers/views). Per-platform
+  // shape (see SocialStats in src/lib/social/oauth). Null until first refresh.
+  stats             Json?
+  statsFetchedAt    DateTime?      @map("stats_fetched_at")
+  verifiedAt        DateTime       @default(now()) @map("verified_at")
+  createdAt         DateTime       @default(now()) @map("created_at")
+  updatedAt         DateTime       @updatedAt @map("updated_at")
+
+  // One connection per platform per influencer — re-connecting overwrites.
+  @@unique([influencerId, platform])
+  @@index([influencerId])
+  @@map("social_connections")
+}
+
+// 입점사 (브랜드/광고주). 1:1 with Profile when Profile.role = 'brand'.
+model Brand {
+  id                     String   @id @db.Uuid
+  profile                Profile  @relation(fields: [id], references: [id], onDelete: Cascade)
+  businessName           String   @map("business_name")
+  businessRegistrationNo String?  @map("business_registration_no")
+  logoUrl                String?  @map("logo_url")
+  // Set true by admin after 사업자등록증 / 도메인 검증 — only verified brands
+  // can submit campaigns for approval.
+  verified               Boolean  @default(false)
+  createdAt              DateTime @default(now()) @map("created_at")
+  updatedAt              DateTime @updatedAt @map("updated_at")
+
+  campaigns Campaign[]
+
+  @@map("brands")
+}
+
+model Campaign {
+  id           String       @id @default(uuid()) @db.Uuid
+  // 3-level uniform classification (all three values required):
+  //   campaignType: 체험단 / 기자단 / 이벤트
+  //   city:         푸꾸옥 / 나트랑 / 다낭
+  //   theme:        숙소 / 투어&티켓 / 차량 / 맛집 / 마사지
+  campaignType CampaignType @map("campaign_type")
+  city         City
+  theme        Theme
+
+  // 기자단 캠페인의 하위 종류. campaignType == paid_article 일 때만 값이 있고,
+  // 다른 타입에서는 반드시 null이다 — 정합성은 앱 레벨(createCampaignAction /
+  // updateCampaignAction)에서 강제한다. CampaignType을 둘로 쪼개지 않은 이유는
+  // GNB·라우트(/campaigns/paid)·목록 필터가 "기자단" 하나로 묶여 있고, 이 값이
+  // 갈라놓는 것은 신청 폼이 아니라 리턴 제출 시 받는 서류뿐이기 때문이다.
+  paidArticleKind PaidArticleKind? @map("paid_article_kind")
+
+  // Basic info — per-locale (ko required; en/vi optional, fall back to ko at read).
+  titleKo        String  @map("title_ko")
+  titleEn        String? @map("title_en")
+  titleVi        String? @map("title_vi")
+  introKo        String  @map("intro_ko") // 소개 — short one-paragraph summary
+  introEn        String? @map("intro_en")
+  introVi        String? @map("intro_vi")
+  businessNameKo String  @map("business_name_ko") // 업체명 — admin-created defaults to "Campaign Hub"
+  businessNameEn String? @map("business_name_en")
+  businessNameVi String? @map("business_name_vi")
+
+  // 신청기간 (application window). When isAlwaysOpen=true the start/end are
+  // null and the UI shows "상시모집"; otherwise both dates are required.
+  isAlwaysOpen       Boolean   @default(false) @map("is_always_open")
+  applicationStartAt DateTime? @map("application_start_at") @db.Date
+  applicationEndAt   DateTime? @map("application_end_at") @db.Date
+
+  // 선정자 발표일 — single date. Null when isAlwaysOpen; the detail view
+  // then shows "콘텐츠 가이드 본문 참고" in this slot.
+  announceAt DateTime? @map("announce_at") @db.Date
+
+  // 콘텐츠 등록기간 — range. Null when isAlwaysOpen (same "본문 참고" fallback).
+  contentStartAt DateTime? @map("content_start_at") @db.Date
+  contentEndAt   DateTime? @map("content_end_at") @db.Date
+
+  // 이용 가능 기간 — the range an influencer may pick for Application.visitDate.
+  // Separate from the application window above: "상시모집이지만 9~10월만 이용
+  // 가능" is a normal combination, so this is NOT gated behind isAlwaysOpen.
+  // Both null = no constraint (the pre-existing behaviour, KST 오늘 이후 anything).
+  visitPeriodStartAt DateTime? @map("visit_period_start_at") @db.Date
+  visitPeriodEndAt   DateTime? @map("visit_period_end_at") @db.Date
+
+  // Dates inside that range which take no applications. 'YYYY-MM-DD' strings —
+  // lexicographic order is chronological order, and the whole codebase passes
+  // dates around in this shape.
+  //
+  // **No weekday-recurrence rule is stored.** The admin form's weekday buttons
+  // expand to individual dates the moment they are pressed. Storing a rule
+  // would force all five consumers (신청 · 검토 대기 수정 · 변경 요청 · 변경
+  // 승인 · 이용일 변경) through an expander, and widening the period later
+  // would silently invalidate applications that were already accepted.
+  visitBlockedDates String[] @default([]) @map("visit_blocked_dates")
+
+  // Images — separate slots, never reused for each other.
+  thumbnailUrl    String?  @map("thumbnail_url") // card thumbnail
+  // 상세 페이지 세로 이미지. 배열 순서 = 상세 페이지에 위→아래로 쌓이는 순서
+  // (관리자 폼에서 DnD로 정렬). 최대 CAMPAIGN_DETAIL_IMAGE_MAX(10)장.
+  detailImageUrls String[] @default([]) @map("detail_image_urls")
+
+  // 모집 인원
+  totalSpots     Int @map("total_spots")
+  spotsAvailable Int @map("spots_available")
+
+  // 기준인원 — 신청 **한 건**에 무료로 제공되는 인원 상한(성인+소아).
+  // total_spots 와 축이 다르다: 저건 "몇 명을 뽑나", 이건 "뽑힌 한 명이 몇 명까지
+  // 데려오나". 이름을 spots(선정 자리) / headcount(동반 인원)로 갈라 둔 이유다.
+  //
+  // 자사몰 링크 — 기준인원을 넘겨 동행을 데려오려는 신청자가 직접 예약하는 주소.
+  // 신청 폼의 인원 칸 아래 「추가인원 예약하기」가 새 창으로 연다. 상한을 넘는 건을
+  // 담당자가 개별 연락으로 돌려세우던 일을 폼 안의 사전 제약으로 옮긴 것이라
+  // 기준인원과 수명이 같다.
+  //
+  // 둘 다 인원을 받는 유형(applicationFieldConfig.collectsHeadcount — 체험단·
+  // 이벤트·PRO)에서만 값이 있고 필수이며, 기자단에서는 NULL이다. paid_article_fee 와
+  // 같은 규약으로 앱 레벨 validateBaseHeadcount / validateStoreUrl 이 강제한다.
+  baseHeadcount Int?    @map("base_headcount")
+  storeUrl      String? @map("store_url")
+
+  // True = the application form asks influencers for an 이용 시간 alongside
+  // the existing 이용 희망일 (Application.visitDate). Defaults to false; admin
+  // opts in per campaign. The matching Application.applicantTime column will
+  // be added when the apply form is rewritten.
+  collectsApplicantTime Boolean @default(false) @map("collects_applicant_time")
+
+  // Which social channels the influencer must provide a URL for when applying.
+  // At least one is enforced in the admin form. Default [blog] preserves the
+  // pre-existing behavior (블로그 URL 필수).
+  requiredSocials SocialPlatform[] @default([blog]) @map("required_socials")
+
+  // Rich-text body sections — BlockNote block JSON (lossless round-trip),
+  // per-locale (en/vi fall back to ko at read). Edited via CampaignBodyEditor,
+  // rendered via CampaignBodyView. Null = empty section.
+  requirementsBodyKo Json?    @map("requirements_body_ko") // 지원 조건 / (기자단) 신청 조건
+  requirementsBodyEn Json?    @map("requirements_body_en")
+  requirementsBodyVi Json?    @map("requirements_body_vi")
+  benefitsBodyKo     Json?    @map("benefits_body_ko") // 제공 내역 / (기자단) 원고료
+  benefitsBodyEn     Json?    @map("benefits_body_en")
+  benefitsBodyVi     Json?    @map("benefits_body_vi")
+  contentGuideBodyKo Json?    @map("content_guide_body_ko") // 콘텐츠 가이드
+  contentGuideBodyEn Json?    @map("content_guide_body_en")
+  contentGuideBodyVi Json?    @map("content_guide_body_vi")
+  // 필수 삽입 키워드 / 해시태그. 원래 BlockNote 리치텍스트(keywords_body_*) **한 칸**이었고,
+  // 담당자들이 그 안에서 「키워드」·「해시태그」 두 라벨에 자식 불릿을 달아 쓰고 있었다.
+  // 기계적으로 대조하려면 구조화된 목록이 필요해 배열로 바꿨고(2026-08-11), 두 범주를
+  // 실제로 나눠 쓰고 있었으므로 컬럼도 둘로 나눈다(2026-08-13).
+  //
+  // 언어 무관 단일 컬럼이다(mapQuery와 같은 이유): 게시물에 그대로 넣어야 하는
+  // 문자열이라 번역 대상이 아니고, 검증도 하나의 정본 목록을 봐야 한다. 실제로
+  // en/vi 컬럼은 한 번도 채워진 적이 없었다.
+  //
+  // **띄어쓰기를 보존한다.** 키워드는 "푸꾸옥 중부 카페"처럼 검색어 구문이라 공백이
+  // 의미의 일부다 — 공백으로 쪼개면 "푸꾸옥"·"중부"·"카페" 세 조건이 되어 뜻이 달라진다.
+  // 제목 대조(missingKeywordsInTitle)는 양쪽 공백을 무시하므로 판정에는 영향이 없다.
+  // 저장 시 앞의 #는 떼고 정규화한다 — 표시할 때 붙인다.
+  requiredKeywords   String[] @default([]) @map("required_keywords") // 제목 대조 대상
+  requiredHashtags   String[] @default([]) @map("required_hashtags") // 표시 전용(제목 대조 안 함)
+
+  // 원고료 금액(원). paid_article 일 때만 값이 있고 필수다 —
+  // validatePaidArticleFee 가 앱 레벨에서 강제한다.
+  //
+  // 리치텍스트(benefitsBody)에 "편당 원고료 30만원"처럼 문장으로 적혀 있던 값을
+  // 숫자로 꺼낸 것이다. 표시 문구("350,000원")를 그대로 저장하지 않는 이유는
+  // 그래야 정본 형태가 하나로 유지되고("35만원"/"350000원"이 섞이지 않는다) 알림톡의
+  // `#{원고료금액}원`처럼 `원`이 문구에 이미 있는 자리에 재조립할 수 있기 때문이다.
+  // 표시는 formatPaidArticleFee 한 곳에서 만든다.
+  //
+  // 원고료는 원화로만 지급한다(2026-08-11 결정) — 통화 컬럼을 두지 않는다.
+  paidArticleFee Int? @map("paid_article_fee")
+
+  // 콘텐츠 가이드 한 줄 요약. 콘텐츠 가이드 섹션 리치텍스트 **위에** 얹히고,
+  // 기자단 선정 알림톡의 `#{가이드안내}` 자리에 들어간다. 본문과 같은 성격의
+  // 산문이라 로케일별로 둔다(en/vi 비면 ko로 폴백).
+  contentGuideSummaryKo  String? @map("content_guide_summary_ko")
+  contentGuideSummaryEn  String? @map("content_guide_summary_en")
+  contentGuideSummaryVi  String? @map("content_guide_summary_vi")
+  linksBodyKo            Json?   @map("links_body_ko") // 링크
+  linksBodyEn            Json?   @map("links_body_en")
+  linksBodyVi            Json?   @map("links_body_vi")
+  noticeBodyKo           Json?   @map("notice_body_ko") // 유의사항 — 체험단/이벤트만 표시
+  noticeBodyEn           Json?   @map("notice_body_en")
+  noticeBodyVi           Json?   @map("notice_body_vi")
+  // 방문 및 예약 안내 — theme=food(맛집)·massage(마사지) 전용 자유 서술 섹션. 다른 테마에선
+  // 폼·상세뷰 모두 노출되지 않는다 (getCampaignBodySections가 theme로 분기).
+  visitReservationBodyKo Json?   @map("visit_reservation_body_ko")
+  visitReservationBodyEn Json?   @map("visit_reservation_body_en")
+  visitReservationBodyVi Json?   @map("visit_reservation_body_vi")
+
+  // 지도 표시 토글. 예전엔 테마(맛집·마사지·쇼핑)가 지도와 「방문 및 예약 안내」를
+  // 동시에 게이트했는데, 2026-08-13 결정으로 방문 안내는 **유형** 기준(체험단 계열만)이
+  // 되고 지도는 **관리자 토글**이 됐다 — 숙박·차량 캠페인도 위치가 중요하고, 어느
+  // 캠페인에 지도를 넣을지는 테마로 추론할 일이 아니다.
+  // 끄더라도 mapQuery는 지우지 않는다(다시 켤 때 Place ID를 다시 찾지 않게).
+  showMap Boolean @default(false) @map("show_map")
+
+  // 예약 담당자 — 참여 확정 건을 [검수 완료]했을 때 Lark 운영방의 예약 요청
+  // 카드가 멘션할 사람(2026-11-19 요청). 테마로 파생하지 않고 캠페인마다 고르는 이유:
+  // 같은 「투어&티켓」 안에서도 투어와 티켓 담당이 갈리고, 패스트트랙은 분류가 따로
+  // 없으며, 같은 「맛집」이라도 더다이닝 시설물은 운영팀이 따로 예약한다.
+  // 담당자 목록은 어드민 「예약 담당자」 메뉴가 관리한다(ReservationManager).
+  //   reservationOptOut = true — 예약 요청 안 함. [검수 완료]는 시트에만 기록하고 카드는
+  //                              보내지 않는다(더다이닝 등 운영팀이 직접 예약하는 캠페인)
+  //   reservationManagerId = null(그리고 opt-out 아님) — 미지정. [검수 완료]는 받되 카드는
+  //                              보내지 않고 「예약 담당자 미지정」으로 남긴다
+  // 체험단·PRO에서만 쓴다(기자단·이벤트는 범위 밖). 둘은 함께 서지 않는다(opt-out이면
+  // 담당자는 null).
+  reservationManagerId String?             @map("reservation_manager_id") @db.Uuid
+  reservationManager   ReservationManager? @relation(fields: [reservationManagerId], references: [id], onDelete: SetNull)
+  reservationOptOut    Boolean             @default(false) @map("reservation_opt_out")
+
+  // 예약 현황 시트(협찬_캠페인허브)의 「카테고리」 칸 값. 시트 드롭다운이 우리 테마와
+  // 다르게 나뉘어 있어(투어/티켓 분리, 마사지 → 스파, 패스트트랙은 티켓) 테마에서
+  // 파생하지 않고 캠페인마다 고른다(2026-11-20 운영팀 결정). [검수 완료] 창의 기본값이고
+  // 창에서 건별로 바꿀 수 있다. 체험단·PRO에서만 쓴다. null = 미지정.
+  reservationSheetCategory ReservationSheetCategory? @map("reservation_sheet_category")
+
+  // 지도 위치 — 원시 Google Place ID(접두어 없이 저장; buildMapEmbedSrc가 place_id:
+  // 접두어를 붙여 Embed API place 모드 q로 사용). 언어 무관이라 단일 컬럼.
+  // 상세뷰에서만 호스트 하드코딩된 iframe으로 렌더된다(showMap && mapQuery일 때).
+  mapQuery String? @map("map_query")
+
+  // ── 관리자가 자유롭게 정의하는 추가 필드 (2종) ─────────────────────────────
+  // **표시 전용이다.** 시스템이 판단·검증·알림톡 치환·검색·필터·업무 로직에 쓰는 값은
+  // 절대 여기 담지 않고 정규 컬럼으로 뽑는다. requiredKeywords가 리치텍스트에서
+  // 배열로 나온 것과 같은 경계의 반대편이다:
+  //   코드가 읽고 분기하는 값 → 컬럼 / 화면에 글자로만 나가는 값 → 여기.
+  // 특히 아래로 옮기면 **조용히** 깨진다:
+  //   · title/intro/business_name 9개 → pg_trgm GIN 인덱스 표현식에 하드코딩되어
+  //     있어 어긋나면 에러가 아니라 seq scan으로 느려진다
+  //   · paid_article_fee / content_guide_summary_ko → 기자단 선정 알림톡
+  //     치환 변수. 알리고는 등록본과 1바이트만 달라도 발송을 거절한다
+  //   · campaign_type/city/theme/status/is_visible/application_end_at → 목록 필터·정렬
+  //
+  // 항목 수가 가변이라 로케일 컬럼 3개 관례를 쓸 수 없어 라벨·값을 JSON 안에
+  // {ko,en,vi} 맵으로 담는다 — pickLocale 인자 형태와 구조적으로 호환된다.
+  // 배열 순서 = 노출 순서(detail_image_urls와 같은 규약, 별도 sort_order 없음).
+  // 추가 필드끼리만 정렬되고 필수 항목 "아래에" 붙는다.
+  // 읽기는 parseCampaignExtraSchedules / parseCampaignExtraSections 가 유일한 관문
+  // (src/lib/domain/campaign-extra-field.ts).
+  //
+  // 일정 정보 — 상세 사이드바 stat 박스 기존 5줄 아래. 날짜는 언어 무관
+  // 'YYYY-MM-DD' 문자열(Date 객체 금지 — KST 하루 밀림).
+  //   [{ kind:'range',  label:{ko,en?,vi?}, startAt:'YYYY-MM-DD', endAt:'YYYY-MM-DD' }
+  //  | { kind:'single', label:{ko,en?,vi?}, date:'YYYY-MM-DD' }]
+  extraSchedules Json @default("[]") @map("extra_schedules")
+
+  // 텍스트 컨텐츠 — 본문 섹션 맨 아래. 리치텍스트가 아니라 평문이다(표시 전용이라
+  // 서식이 필요 없고, BlockNote는 N개 자유 정의 필드에 붙이기엔 무겁다).
+  // kind는 어드민 폼의 입력 위젯과 글자수 상한만 정한다 — 렌더는 구분하지 않는다.
+  //   [{ kind:'text'|'textarea', label:{ko,en?,vi?}, value:{ko,en?,vi?} }]
+  extraSections Json @default("[]") @map("extra_sections")
+
+  // 캠페인별 신청 폼 커스텀 — 관리자가 정의하는 **추가 수집 필드**.
+  // 위 두 컬럼(표시 전용)과 달리 이건 **신청자에게 질문을 던지고 답을 받는다**.
+  // 그래서 각 필드에 **안정적인 id가 있다** — Application.extra_answers가 그 id로
+  // 답변을 붙이므로, 신청이 들어온 뒤 필드를 추가·재정렬해도 답변이 어긋나지 않아야
+  // 한다. (표시 필드는 아무도 참조하지 않아 id를 두지 않았다.)
+  //   [{ id, kind:'text'|'textarea'|'date'|'date_range'|'select',
+  //      label:{ko,en?,vi?}, description?:{ko,en?,vi?}, required:boolean,
+  //      options?:[{ko,en?,vi?}]  // select 전용
+  //   }]
+  // 읽기는 parseExtraApplicationFields 가 유일한 관문
+  // (src/lib/domain/application-extra-field.ts).
+  extraApplicationFields Json @default("[]") @map("extra_application_fields")
+
+  // 참여 확정 시점에 받는 추가 수집 필드. 위 신청 추가 필드와 **형태·kind 목록·파서가
+  // 완전히 같다** — 다른 것은 "언제 묻는가"뿐이다. 신청 시엔 알 수 없고 확정된 사람에게만
+  // 물어야 하는 값(배송지·수령인·사이즈·사업자등록증)이 여기 온다.
+  // 읽기는 parseExtraApplicationFields가 유일한 관문.
+  extraConfirmationFields Json @default("[]") @map("extra_confirmation_fields")
+
+  // pending_review → active → closed
+  // (pending_review → rejected if admin denies; brand can edit + resubmit)
+  // Admin-created campaigns are created directly as active (skip approval).
+  status CampaignStatus @default(pending_review)
+
+  // Publish switch, orthogonal to `status`. Owner-controlled visibility:
+  // admins for any campaign, brands for their own. A campaign is public only
+  // when isVisible AND status IN (active, closed) — so status still gates
+  // approval (a brand can't self-publish a pending_review campaign by toggling
+  // this). New campaigns are born hidden; the owner flips it on when ready.
+  isVisible Boolean @default(false) @map("is_visible")
+
+  // null = 내부 자체 진행 캠페인 (admin-created, no brand attached)
+  brand   Brand?  @relation(fields: [brandId], references: [id])
+  brandId String? @map("brand_id") @db.Uuid
+
+  // Soft delete — set when an admin deletes a campaign that already has
+  // applications. Excluded from every read query so it disappears from all
+  // UIs; the row and its applications/return content are retained.
+  deletedAt DateTime? @map("deleted_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  applications  Application[]
+  carouselItems HomeCarouselItem[]
+
+  @@index([brandId])
+  @@index([status])
+  @@index([deletedAt])
+  @@index([campaignType])
+  @@index([city])
+  @@index([theme])
+  // /admin/campaigns filters and paginates on the server, always scoped to
+  // deletedAt IS NULL, so the two sort orders get a leading-deletedAt composite.
+  @@index([deletedAt, createdAt(sort: Desc)])
+  @@index([deletedAt, applicationEndAt])
+  @@map("campaigns")
+}
+
+// 표시 순서는 DB enum 순서가 아니라 도메인의 CAMPAIGN_TYPES(체험단 → 기자단 → 이벤트
+// → PRO)가 정한다 — 여기서는 ALTER TYPE ... ADD VALUE가 자연스럽도록 끝에
+// 덧붙인다. pro(👑 PRO)는 고단가 협찬을 상위 인플루언서에게만 여는 타입으로,
+// 운영 형태는 sponsorship과 동일하다(지원 자격 게이팅은 기준 미정 — 미구현).
+enum CampaignType {
+  sponsorship
+  paid_article
+  event
+  pro
+}
+
+// 기자단 캠페인 하위 종류 (Campaign.paidArticleKind). 리턴 제출 시 요구하는 서류가
+// 다르다 — requiredReturnDocuments(src/lib/domain/return-document.ts)가 유일한 판정처.
+enum PaidArticleKind {
+  // 단순 업로드형 — 콘텐츠 업로드 여부만 확인한다.
+  simple
+  // 상단 노출 업로드형 — 지정 키워드 검색 시 네이버 상단에 노출되어야 원고료가
+  // 지급된다. 노출 여부는 서버가 검증하지 않고(웹 SERP는 세션·지역별로 순위가
+  // 달라 신뢰할 수 없다) 인플루언서가 올린 캡쳐 이미지를 검수자가 확인한다.
+  top_exposure
+}
+
+enum City {
+  phu_quoc
+  nha_trang
+  da_nang
+}
+
+enum Theme {
+  accommodation
+  tour_ticket
+  vehicle
+  food
+  massage
+  shopping
+}
+
+enum CampaignStatus {
+  pending_review
+  active
+  closed
+  rejected
+}
+
+enum SocialPlatform {
+  blog
+  instagram
+  youtube
+}
+
+model Application {
+  id                     String            @id @default(uuid()) @db.Uuid
+  campaign               Campaign          @relation(fields: [campaignId], references: [id])
+  campaignId             String            @map("campaign_id") @db.Uuid
+  influencer             Profile           @relation(fields: [influencerId], references: [id])
+  influencerId           String            @map("influencer_id") @db.Uuid
+  visitDate              DateTime          @map("visit_date") @db.Date
+  // HH:MM (24h). Only required when Campaign.collectsApplicantTime is true;
+  // otherwise null. Stored as TEXT instead of TIME to keep timezone semantics
+  // simple — we never compute against this value, just display.
+  applicantTime          String?           @map("applicant_time")
+  // Capacity split into 성인 / 소아 (replacing the old single numPeople column).
+  numAdults              Int               @default(0) @map("num_adults")
+  numChildren            Int               @default(0) @map("num_children")
+  status                 ApplicationStatus @default(pending)
+  // True when participation was confirmed by an admin/brand on the influencer's
+  // behalf (via the applicants page) rather than self-confirmed on mypage.
+  // Drives the "관리자 확정" marker. Stays false for influencer self-confirm.
+  confirmedByAdmin       Boolean           @default(false) @map("confirmed_by_admin")
+  // 참여 확정 시각 (인플루언서 자가 확정·관리자 대신 확정 모두 기록).
+  confirmedAt            DateTime?         @map("confirmed_at")
+  // 리턴 콘텐츠 제출 마감 instant. Set when the application enters
+  // awaiting_return (= visitDate + 9 days, 24:00 KST). After this moment the
+  // mypage submit form disables; an admin can push it forward to reopen
+  // submission. Null until 체험 완료 전이.
+  contentDueAt           DateTime?         @map("content_due_at")
+  // 마감 임박 알림톡(UI_9132)을 보낸 시각. 중복 발송 방지용 — 한 번 보내면 채워짐.
+  returnReminderSentAt   DateTime?         @map("return_reminder_sent_at")
+  // 이 **지원건**에 대한 운영자 메모. Profile.adminMemo가 사람 단위인 것과 축이 다르다
+  // — "이 사람은 연락이 잘 된다"와 "이 건은 업체와 날짜를 따로 협의했다"는 서로 다른
+  // 기록이고, 건별 사정을 회원 메모에 쌓으면 다음 캠페인에서 읽을 때 맥락이 어긋난다.
+  //
+  // **관리자 전용이다.** 인플루언서는 물론 입점사에게도 보내지 않는다(확정 정보와 같은
+  // 기준 — 내부 판단이 적히는 자리다). 두 겹으로 막는다:
+  //   1. DTO — ApplicantReviewView에만 싣고 PublicApplicationView엔 넣지 않는다.
+  //   2. RLS — anon publishable key로도 못 읽게 컬럼 단위 REVOKE(enable_rls.sql).
+  // RLS는 행 단위라 컬럼을 가리지 못하고 applications_self_read가 행 전체를 내주므로,
+  // 컬럼 REVOKE가 없으면 본인 건의 메모가 그대로 읽힌다(profiles.admin_memo와 같은 사정).
+  //
+  // 작성자·시각은 남기지 않는다 — 회원 메모와 같은 단일 자유 텍스트다. 누가 언제
+  // 썼는지가 필요해지면 그때 컬럼을 붙이거나 별도 원장으로 옮긴다.
+  adminMemo              String?           @map("admin_memo")
+  // DEPRECATED (2026-10-14) — 더 읽지도 쓰지도 않는다. 삭제 예정.
+  // 예전엔 신청 시점 소셜 URL·지표 스냅샷을 여기 남겨 지원자 화면이 "이 신청에 쓴"
+  // 채널을 보여줬다. 이제 소셜 채널의 정본은 회원 프로필(Influencer)이고, 지원자
+  // 화면·회원 상세·신청 폼이 모두 프로필의 현재 값을 읽는다. 컬럼은 기존 행의 값을
+  // 잠시 보존하려고 남겨 둔 것이니 새 코드에서 참조하지 않는다.
+  blogUrl                String?           @map("blog_url")
+  instagramUrl           String?           @map("instagram_url")
+  youtubeUrl             String?           @map("youtube_url")
+  verifiedSocials        Json?             @map("verified_socials")
+  // 관리자가 이 지원건에 올려주는 콘텐츠 작성용 이미지. 인플루언서가 리턴 콘텐츠를
+  // 쓸 때 내려받아 쓴다. 배열 순서 = 인플루언서에게 보이는 순서(어드민 상세 모달에서
+  // DnD로 정렬) — Campaign.detailImageUrls와 같은 규약. 최대
+  // CONTENT_ASSET_IMAGE_MAX(25)장, 공개 버킷(campaign-content)에 올린다.
+  contentAssetUrls       String[]          @default([]) @map("content_asset_urls")
+  // 위 사진을 **최초로** 등록했을 때 알림톡을 1회만 보내기 위한 중복 발송 방지
+  // (usage_info_notified_at·return_reminder_sent_at과 같은 규약). 사진을 더 붙이거나
+  // 순서만 바꾼 재저장에는 다시 나가지 않는다. **발송이 실제로 나갔을 때만** 찍는다 —
+  // 심사 전이라 건너뛴 경우엔 null로 남아 승인 후 첫 저장에 나간다.
+  contentAssetNotifiedAt DateTime?         @map("content_asset_notified_at")
+
+  // 캠페인이 정의한 추가 수집 필드(Campaign.extra_application_fields)에 대한 답변.
+  // 정의가 authority다 — 저장된 답변의 kind가 정의와 어긋나면(관리자가 종류를 바꿨다)
+  // **미응답으로 취급**한다. 억지로 변환하면 틀린 값이 맞는 것처럼 보인다.
+  // 미응답 필드는 아예 레코드를 남기지 않는다(빈 답변을 저장하지 않는다).
+  //   [{ fieldId, kind, text? | date? | startAt+endAt? | optionIndex+optionLabel? }]
+  // select 답변은 선택 당시 문구를 optionLabel로 **스냅샷**한다 — 관리자가 선택지를
+  // 나중에 고쳐도 "이 사람이 무엇을 골랐는지"가 흐려지지 않게.
+  // 읽기는 parseExtraApplicationAnswers 가 유일한 관문.
+  extraAnswers Json @default("[]") @map("extra_answers")
+
+  // 위 확정 필드 정의에 대한 답변. extra_answers와 같은 형태·같은 파서다.
+  // **관리자 대행 확정은 필수 검사를 건너뛰므로 빈 배열로 남을 수 있다** — 그 사실은
+  // 플래그 컬럼이 아니라 정의(required) ↔ 답변 대조로 파생한다
+  // (missingRequiredExtraAnswers). 플래그를 두면 값을 채운 뒤 내리는 걸 잊었을 때
+  // 영원히 거짓말이 된다.
+  confirmationAnswers   Json      @default("[]") @map("confirmation_answers")
+  // 위 답변이 마지막으로 저장된 시각(참여 확정·본인 수정·관리자 수정 모두). 확정정보
+  // 검토의 "본 것에만 판정" 확인용이다 — 검토 창이 연 시점의 값을 들고 오고, 그 사이
+  // 누가 답변을 고쳤으면 승인·재제출 요청을 거절한다(리턴 검수의 submittedAt과 같은 역할).
+  // 이 컬럼 이전 행은 null이고, null끼리도 같은 버전으로 비교되므로 백필하지 않는다.
+  confirmationAnswersAt DateTime? @map("confirmation_answers_at")
+
+  // 확정정보 검토 결과. **null = 검토 대상이 아님** — 확정정보를 정의하지 않은
+  // 캠페인이거나 관리자 대행 확정(관리자가 곧 검토자)이다. 상태 컬럼과 나누어 두는
+  // 이유는 리턴 콘텐츠 검수(ReturnContent.status + reviewNote)와 같다: 재제출을
+  // 요청해도 status는 confirmation_review에 머물러야 확정 사실(confirmedAt)과 모집
+  // 정원 점유가 유지된다. 재제출 요청 사유(note)는 **인플루언서에게 그대로 노출**된다.
+  confirmationReviewStatus ConfirmationReviewStatus? @map("confirmation_review_status")
+  confirmationReviewNote   String?                   @map("confirmation_review_note")
+  confirmationReviewedAt   DateTime?                 @map("confirmation_reviewed_at")
+
+  // 확정 이후 관리자·입점사가 이 인플루언서에게 전달하는 이용권·바우처·예약 확인서와
+  // 안내 문구. **content_asset_urls와 방향은 같지만 성격이 다르다** — 저쪽은 콘텐츠를
+  // 쓰라고 주는 공개 이미지고, 이쪽은 이 사람 앞으로 발급된 개인 지급물이라 공개
+  // URL을 담지 않는다. 비공개 버킷(application-attachments)의 **경로**를 담고 열람은
+  // 5분 서명 URL로만 한다(extra_answers의 file 답변과 같은 버킷·같은 경로 규칙
+  // `{지원자프로필id}/{uuid}` — 관리자가 올려도 소유자 폴더는 지원자다).
+  //   [{ path, name, size, mimeType }]  최대 USAGE_FILE_MAX_COUNT(10)개
+  // 읽기는 parseUsageFiles가 유일한 관문. 자식 테이블로 빼지 않는 이유는
+  // ReturnContent.links와 같다 — 행별 상태도, 독립 조회도 필요 없다.
+  usageFiles          Json      @default("[]") @map("usage_files")
+  usageNote           String?   @map("usage_note")
+  usageInfoUpdatedAt  DateTime? @map("usage_info_updated_at")
+  // 최초 1회만 알림톡을 보내기 위한 중복 발송 방지(return_reminder_sent_at과 같은
+  // 규약). 오타 수정 같은 재저장마다 다시 보내면 안 된다. **발송이 실제로 나갔을
+  // 때만** 찍는다 — 심사 전이라 건너뛴 경우엔 null로 남아 승인 후 첫 저장에 나간다.
+  usageInfoNotifiedAt DateTime? @map("usage_info_notified_at")
+
+  // 예약 요청 [검수 완료]를 누른 시각. 같은 건에 예약 요청이 두 번 나가지 않게 하는
+  // 원자적 선점 자리다(usage_info_notified_at과 같은 규약) — 조건부 UPDATE로 기대한
+  // 값일 때만 찍고, 찍은 쪽만 카드·시트 줄을 만든다. 취소 철회 뒤 다시 검수할 때도
+  // 읽은 값 그대로일 때만 갱신해 선점한다. 발송 결과는 reservation_messages, 시트 기록은
+  // reservation_sheet_rows에 남는다.
+  reservationReviewedAt DateTime? @map("reservation_reviewed_at")
+
+  appliedAt DateTime @default(now()) @map("applied_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  returnContent         ReturnContent?
+  returnHistory         ReturnContentHistory[]
+  changes               ApplicationChange[]
+  notices               ApplicationNotice[]
+  inquiries             Inquiry[]
+  reservationMessages   ReservationMessage[]
+  reservationSheetRow   ReservationSheetRow?
+  reservationLarkRecord ReservationLarkRecord?
+
+  // 같은 (캠페인, 인플루언서)에 행이 **여럿일 수 있다**(2026-12-09). 리턴 승인까지
+  // 마친(completed·paid) 사람이 같은 캠페인에 다시 지원하면 새 행을 만든다 — 지난
+  // 참여의 리턴 콘텐츠·이력·예약 기록이 applicationId에 묶여 있어 행을 되살리면
+  // 덮어쓰게 된다. 검토 대기 단계에서 본인이 취소한 건은 예전처럼 그 행을 되살린다.
+  // 판정은 가장 최근 행 하나로 한다(reapplyMode, applyToCampaignAction).
+  //
+  // 중복 지원 차단은 마이그레이션이 손으로 만든 **부분 유니크 인덱스**가 맡는다 —
+  // applications_one_open_per_campaign_influencer: 끝나지 않은 행(종료 상태
+  // completed·paid·rejected·cancelled·no_show가 아닌 행)은 한 쌍에 하나뿐이다.
+  // Prisma 스키마는 부분 인덱스를 표현하지 못해 여기 선언이 없다. migrate diff가
+  // 이 인덱스를 지우자고 제안하면 받아들이지 않는다
+  // (20261209000000_allow_reapply_after_completion). WHERE 절이 status 열(enum)을
+  // 참조하므로, ApplicationStatus를 새 enum으로 갈아 끼우는 마이그레이션(값 삭제·이름
+  // 변경)은 RLS 정책과 마찬가지로 이 인덱스도 지웠다가 다시 만들어야 한다.
+  @@index([campaignId, influencerId, appliedAt(sort: Desc)])
+  // /admin/applications pages through this table with WHERE + skip/take and a
+  // default appliedAt-desc order, so each filter that leads a query gets a
+  // composite with appliedAt trailing.
+  @@index([appliedAt(sort: Desc)])
+  @@index([status, appliedAt(sort: Desc)])
+  @@index([campaignId, appliedAt(sort: Desc)])
+  @@index([visitDate])
+  // 헤더 알림 「확정 이후 취소」 — 취소 건을 **이용일 임박 순**으로 훑는다. 위의
+  // (status, appliedAt desc)는 정렬 축이 달라 쓸 수 없고, (visitDate) 단독은
+  // 상태를 좁히지 못한다.
+  @@index([status, visitDate])
+  // Postgres doesn't index foreign keys automatically, and the (campaignId,
+  // influencerId, appliedAt) index above only covers a campaignId-leading prefix —
+  // nothing served influencerId alone.
+  @@index([influencerId])
+  @@map("applications")
+}
+
+enum ApplicationStatus {
+  pending
+  selected
+  // 확정정보를 정의한 캠페인에서만 거치는 단계 — 인플루언서가 참여 확정과 함께 낸
+  // 확정정보를 관리자가 승인해야 온전한 확정(confirmed / 기자단은 awaiting_return)이
+  // 된다. 확정정보가 없는 캠페인과 관리자 대행 확정은 이 값을 건너뛴다.
+  confirmation_review
+  confirmed
+  rejected
+  in_progress
+  awaiting_return
+  under_review
+  completed
+  // 기자단 전용 종착점 — 검수 통과(completed = 제출 완료) 이후 지출부서가 지급을
+  // 마치면 관리자가 수동으로 옮긴다. 체험단 흐름에는 이 값이 등장하지 않는다.
+  paid
+  cancelled
+  no_show
+}
+
+// 확정정보 검토의 하위 상태. ReturnContentStatus와 같은 세 값을 쓴다 — 같은
+// "제출 → 검수 → 승인/재제출" 구조라 이름을 맞춰야 두 화면이 같게 읽힌다.
+enum ConfirmationReviewStatus {
+  submitted
+  approved
+  rejected
+}
+
+// 지원내역 변경 이력 원장. 인플루언서의 수정·취소·일정 변경 요청과 운영팀의
+// 승인·거절·업체 사정 처리를 한 테이블에 시간순으로 쌓는다. 세 가지 역할을 한다:
+//   1) 어드민 지원내역 상세의 변경 이력 타임라인 (거절된 요청까지 전부 표시)
+//   2) "일정 변경은 캠페인당 1회" 판정 근거 —
+//      type=schedule_change_request AND status=approved 건수를 센다. 관리자가
+//      업체 사정으로 조정한 건(schedule_adjust)은 종류가 달라 자연히 제외된다.
+//   3) 어드민 헤더 알림 뱃지 — status=pending 중 reviewedAt이 null이면 "확인 안
+//      한 요청", 차 있으면 "처리 대기 중".
+// 행위자 이름은 조회 편의를 위해 스냅샷으로 저장(profiles 조인 없이 표시).
+model ApplicationChange {
+  id            String                  @id @default(uuid()) @db.Uuid
+  application   Application             @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  applicationId String                  @map("application_id") @db.Uuid
+  type          ApplicationChangeType
+  // 기본값을 두지 않는다 — 승인 절차를 타는 건 schedule_change_request 하나뿐이고,
+  // 나머지는 생성 시점에 approved다. 기본값이 있으면 대기 건을 승인으로 잘못
+  // 기록해도 드러나지 않는다(1회 제한·알림 뱃지가 동시에 틀어진다).
+  status        ApplicationChangeStatus
+
+  // 변경 전/후 스냅샷 — { status, visitDate, applicantTime, numAdults, numChildren, phone }.
+  // 종류별로 채워지는 키가 다르다(일정 변경 요청은 visitDate·applicantTime만).
+  // **취소 기록의 before.status가 취소 철회의 유일한 근거다** — 지원건에는 `cancelled`
+  // 하나만 남고 어디서 왔는지 파생할 수 없다(participation_cancel은 selected·
+  // confirmation_review·confirmed·in_progress·awaiting_return 어디서든 온다).
+  before Json?
+  after  Json?
+
+  // 승인·조정으로 실제 확정된 값. 요청값(after)과 다를 수 있다 — 업체 사정으로
+  // 협의한 날짜를 관리자가 승인 창에서 바꿔 확정하는 경우.
+  confirmedVisitDate     DateTime? @map("confirmed_visit_date") @db.Date
+  confirmedApplicantTime String?   @map("confirmed_applicant_time")
+
+  // 인플루언서가 적은 사유(일정 변경·참여 취소) 또는 관리자가 적은 이용 불가 사유.
+  reason       String?
+  // 관리자 거절 사유 — 인플루언서에게 그대로 노출된다.
+  rejectReason String? @map("reject_reason")
+  // 관리자 메모 — 이력에만 남고 인플루언서에게는 보이지 않는다.
+  adminNote    String? @map("admin_note")
+
+  // 매너 온도 페널티를 적용하지 않은 취소(업체 사정). participation_cancel은
+  // 본인 취소와 업체 사정 취소가 같은 종류라, 페널티 적용 여부는 이 플래그로만
+  // 구분된다 — 화면 라벨도 이 값에서 파생한다.
+  penaltyWaived Boolean @default(false) @map("penalty_waived")
+
+  // 운영팀이 대신 반영한 이용일 조정(schedule_adjust)이 **인플루언서 요청**에서
+  // 나온 것인지. true면 일정 변경 1회를 소진한다 — 이용일이 임박해 직접 처리하지
+  // 못하고 1:1 문의로 들어온 건을 운영팀이 대행한 경우다. 업체 사정 조정(false)은
+  // 인플루언서 귀책이 아니라 소진하지 않는다. 이 구분이 없으면 임박 → 문의 →
+  // 조정을 반복해 1회 제한을 무한히 우회할 수 있다.
+  requestedByInfluencer Boolean @default(false) @map("requested_by_influencer")
+
+  // 이 기록으로 **실제 적용된** 매너 온도 변화량. 취소 철회가 정확히 되돌리기
+  // 위한 값이다 — 이름표(participation_cancel)에서 -5를 재계산하면 clamp에 걸려
+  // 깎였던 건(온도 3에서 -5 → 0, 실제 -3)을 철회할 때 없던 점수를 만들어 준다.
+  // 페널티가 없는 기록(면제 취소·검토 전 취소·수정)에는 null.
+  mannerDelta Int? @map("manner_delta")
+
+  // 관리자가 요청 검토 창을 처음 연 시각. 운영자별로 세지 않기로 해서(누구든 한
+  // 번 열면 확인 처리) 단일 컬럼으로 충분하다.
+  reviewedAt DateTime? @map("reviewed_at")
+
+  // 헤더 🔔 「확인완료」. **reviewedAt과 뜻이 다르다** — 저쪽은 "검토 창을 연 적
+  // 있다"는 열람 파생이라 점 표시만 정하고, 이 값이 **알림 목록에서의 퇴장**을
+  // 정한다. 도메인 상태(status)는 건드리지 않으므로 지원 내역 목록·`?change=pending`
+  // 필터에는 그대로 남는다 — 🔔은 "지금 할 일"이고 목록이 "사실 전부"다.
+  //
+  // 확정 이후 본인 취소는 종료 상태라 도메인 상태가 더 바뀌지 않는다. 그 알림을
+  // 지우는 수단은 이 컬럼 하나뿐이다(일정 변경 요청이 승인·거절로, 리턴 검수가
+  // 상태 전이로 저절로 빠지는 것과 다르다).
+  ackedAt   DateTime? @map("acked_at")
+  // 표시용이 아니라 "누가 치웠나" 감사 흔적이라 이름 스냅샷을 두지 않는다
+  // (actorName이 스냅샷인 것은 인플루언서에게 보이는 이력 표시용이라 사정이 다르다).
+  // FK를 걸지 않는 것은 inquiries.repliedById와 같은 규약 — 계정이 지워져도
+  // "누군가 치웠다"는 사실은 남아야 한다.
+  ackedById String?   @map("acked_by_id") @db.Uuid
+
+  // 처리한 관리자 + 이름 스냅샷 + 처리 시각. 인플루언서 본인 행위(수정·취소·
+  // 요청 접수)는 전부 null이라, null 여부가 곧 "본인이 한 일"의 표시가 된다.
+  actorId   String?   @map("actor_id") @db.Uuid
+  actorName String?   @map("actor_name")
+  actedAt   DateTime? @map("acted_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // 지원내역 상세 타임라인 — 대상 건을 최신순으로 훑는다.
+  @@index([applicationId, createdAt(sort: Desc)])
+  // 어드민 헤더 알림·목록 필터 — 대기 중인 요청을 캠페인 무관하게 전역 조회한다.
+  @@index([status, createdAt(sort: Desc)])
+  // 헤더 알림 「확정 이후 취소」 — 위 인덱스로는 좁혀지지 않는다. 그 알림의 조건은
+  // status가 approved(이 표의 대다수 행)라 거의 걸러지지 않고, 실제로 좁히는 축은
+  // type과 미확인 여부다.
+  @@index([type, ackedAt, createdAt])
+  @@map("application_changes")
+}
+
+enum ApplicationChangeType {
+  application_edit // 검토 대기 신청 내용 수정 (본인)
+  application_cancel // 검토 대기 신청 취소 (본인, 불이익 없음)
+  reapply // 취소 후 같은 캠페인 재신청 (본인)
+  schedule_change_request // 선정 이후 일정 변경 요청 (본인) — 유일하게 승인 절차를 탄다
+  participation_cancel // 선정 이후 참여 취소 (본인 또는 업체 사정 → penaltyWaived로 구분)
+  unavailable_notice // 이용 불가 안내 발송 (관리자)
+  schedule_adjust // 운영팀이 반영한 이용일 조정 — 1회 소진 여부는 requestedByInfluencer로 구분
+  confirmation_edit // 확정 정보 수정 (본인 또는 관리자 — actor가 있으면 관리자)
+  confirmation_review // 확정 정보 검토 결과 (관리자) — approved 승인 / rejected 재제출 요청(rejectReason 필수)
+  // 관리자가 지원 상태를 직접 취소로 옮긴 건. participation_cancel과 나누는 이유는
+  // 두 가지다 — (1) 마이페이지 라벨이 「관리자 취소」로 갈린다(closedReason),
+  // (2) 본인 취소가 아니므로 매너 온도 페널티의 주체가 다르다. 원장 없이 상태만
+  // 바꾸면 취소 철회가 되돌릴 상태를 알 수 없어, 이 경로도 반드시 한 줄 남긴다.
+  admin_cancel
+  // 취소 철회 (관리자) — before.status로 취소 직전 상태를 복구한다. 되돌린 사실
+  // 자체가 이력에 남아야 "왜 취소됐다가 되살아났는지"를 사후에 읽을 수 있다.
+  cancel_revert
+  // 미선정 철회 (관리자) — 거절된 지원건을 검토 대기로 되돌린다. 취소 철회와 달리
+  // 스냅샷이 필요 없다: `rejected`로 들어오는 전이가 pending 하나뿐이라 전이표가
+  // 복구 대상을 못박는다(soleSourceStatus).
+  reject_revert
+  // 참여 확정 기한(이용일 3일 전 23:59) 경과로 시스템이 취소한 건. 검토 대기·선정 두
+  // 상태에서 오고 before.status가 직전 상태를 기억한다 — 취소 철회의 근거다.
+  // actor가 없다(cron/confirm-deadline).
+  deadline_cancel
+}
+
+enum ApplicationChangeStatus {
+  pending
+  approved
+  rejected
+  // 지원건이 일정을 손댈 수 없는 상태(취소·미선정·노쇼·체험 시작 후)로 넘어가
+  // 처리할 수 없게 된 요청. 승인도 거절도 아니라 별도 값으로 남긴다 — rejected로
+  // 적으면 이력에 하지도 않은 거절이 기록된다.
+  voided
+}
+
+// 캠페인 진행 중 발생한 특이사항을 운영팀·입점사가 지원자 한 명에게 전달하는 원장.
+// **사이트 전체 공지(Notice)와 다르다** — 이쪽은 지원건 하나에 붙는 개별 안내다.
+//
+// ApplicationChange와 나누는 이유: 저쪽은 "무엇이 어떻게 바뀌었나"의 원장이라
+// before/after·confirmedVisitDate·penaltyWaived가 본질이고, 그 세 컬럼으로 일정 변경
+// 1회 제한과 어드민 알림 뱃지를 판정한다. 안내는 그 축이 하나도 없어서, 같은 표에
+// 끼우면 그 판정 쿼리들이 전부 "안내는 빼고" 라는 조건을 떠안는다.
+//
+// **모든 지원 상태에서 발송된다** — 검토 대기부터 지급 완료까지, 운영 중 개별 연락이
+// 필요한 순간이 상태를 가리지 않는다.
+model ApplicationNotice {
+  id            String      @id @default(uuid()) @db.Uuid
+  application   Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  applicationId String      @map("application_id") @db.Uuid
+
+  // 알림톡 #{안내제목}에 그대로 실린다 — 등록본이 변수로 받는 유일한 값이라
+  // NOTICE_TITLE_MAX_LENGTH로 짧게 묶는다.
+  title String
+  // 평문 (Inquiry.body와 같은 규약 — rich-text가 필요한 흐름이 아니다).
+  // **인플루언서에게 그대로 노출된다** — 내부 메모용 컬럼을 두지 않는다. 운영자만 볼
+  // 메모가 필요해지면 ApplicationChange.adminNote처럼 별도 컬럼을 뒤에 붙인다.
+  body  String
+
+  // 발송 스탬프는 **건별로 이 행에 찍는다** — usage_info_notified_at처럼 지원건 컬럼에
+  // 두면 두 번째 안내부터 영영 못 나간다. 실제로 카카오로 나갔을 때만 찍는다
+  // (템플릿 코드 미설정으로 건너뛴 건은 null로 남는다).
+  alimtalkSentAt DateTime? @map("alimtalk_sent_at")
+
+  // 행위자 스냅샷 — ApplicationChange.actorName과 같은 규약(profiles 조인 없이 표시).
+  // **어드민 화면 전용이다** — 인플루언서 DTO에는 싣지 않는다.
+  actorId   String? @map("actor_id") @db.Uuid
+  actorName String? @map("actor_name")
+
+  // 오발송 회수용. **인플루언서 조회에서도 숨긴다** — Inquiry.deletedAt과 반대 방침이다
+  // (저쪽은 남이 쓴 글이 말없이 사라지는 게 더 나쁘지만, 이쪽은 잘못 보낸 안내가 남아
+  // 있는 편이 더 나쁘다). 알림톡은 이미 나갔으므로 회수는 화면 한정이다.
+  deletedAt DateTime? @map("deleted_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // 지원내역 상세 · 어드민 상세 — 대상 건을 최신순으로 훑는다. 목록의 배치 집계도
+  // applicationId IN (...) 으로 이 인덱스를 탄다.
+  @@index([applicationId, createdAt(sort: Desc)])
+  @@map("application_notices")
+}
+
+// 예약 담당자 — Lark 운영방 예약 카드가 멘션할 운영팀 사람. 어드민 「예약 담당자」
+// 메뉴에서 관리한다(2026-11-20 — 처음엔 enum + env였으나 사람이 바뀔 때마다 배포가
+// 필요해 옮겼다). 운영팀 그룹 멤버 목록에서 골라 등록하므로 Lark open_id를 사람이
+// 찾아 적을 일이 없다 — 카드를 보내는 Lark 앱이 읽은 open_id라 멘션이 그대로 통한다.
+//
+// 지우지 않고 사용 여부(active)로 거둔다 — 캠페인·발송 기록이 가리키고 있다. 기록에는
+// 이름을 따로 박아 두므로(ReservationMessage.managerName) 이름을 바꿔도 지난 기록은 그대로다.
+model ReservationManager {
+  id         String  @id @default(uuid()) @db.Uuid
+  // 어드민·카드에 쓰는 이름. 등록할 때 Lark 이름을 채우고 고칠 수 있다.
+  name       String
+  // 담당 영역 메모(예: 「숙소」·「투어·차량·패스트트랙」). 캠페인 폼 셀렉트에 이름 옆에 붙는다.
+  area       String?
+  // Lark 앱 기준 Lark open_id(ou_…). 카드의 <at id=…></at>가 받는 값이다.
+  larkOpenId String  @unique @map("lark_open_id")
+  active     Boolean @default(true)
+  sortOrder  Int     @default(0) @map("sort_order")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  campaigns Campaign[]
+  messages  ReservationMessage[]
+
+  @@map("reservation_managers")
+}
+
+// Lark 운영방으로 나간 예약 카드 원장. 지원건 하나에 여러 줄이 쌓인다 —
+// 첫 예약 요청, 이후의 일정 변경, 취소, 취소 철회 뒤의 재요청.
+//
+// ApplicationChange와 나누는 이유: 저쪽은 인플루언서·운영자가 지원건을 바꾼 기록이고
+// 그 행으로 일정 변경 1회 제한·헤더 알림을 판정한다. 이쪽은 **업체 예약 담당자에게
+// 무엇을 보냈는가**의 기록이라 축이 다르다(ApplicationNotice를 따로 둔 것과 같은 사정).
+//
+// 발송 실패도 행으로 남는다 — [다시 보내기]는 그 행을 다시 보낸다(새 행을 만들지 않는다).
+model ReservationMessage {
+  id            String                   @id @default(uuid()) @db.Uuid
+  application   Application              @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  applicationId String                   @map("application_id") @db.Uuid
+  kind          ReservationMessageKind
+  status        ReservationMessageStatus
+
+  // 마지막 시도에서 멘션한 담당자. 변경·취소 카드는 그 예약을 받은 담당자를 생성 시점에
+  // 박는다. 미지정으로 막힌 행은 null이다. 이름은 기록용 스냅샷(담당자 이름을 바꿔도 남는다).
+  managerId   String?             @map("manager_id") @db.Uuid
+  manager     ReservationManager? @relation(fields: [managerId], references: [id], onDelete: SetNull)
+  managerName String?             @map("manager_name")
+
+  // 특이사항 — [검수 완료] 창에서 운영자가 직접 적은 값만(예약 요청 카드 전용).
+  // 신청자의 자유 입력·연락처·확정 정보 답변은 이 자리에 옮겨 싣지 않는다.
+  note String?
+
+  // 예약 변경 카드의 전/후 { visitDate, applicantTime, numAdults, numChildren, numInfants }.
+  // 다시 보낼 때도 같은 값을 실어야 해서 발송 시점이 아니라 생성 시점에 박는다.
+  before Json?
+  after  Json?
+
+  // 마지막 실패 사유(운영자 확인용 기술 메시지). 개인정보를 담지 않는다.
+  error String?
+
+  sentAt      DateTime? @map("sent_at")
+  attemptedAt DateTime  @map("attempted_at")
+
+  // [검수 완료]·[다시 보내기]를 누른 관리자(스냅샷). 일정 변경·취소에 따라 자동으로
+  // 나간 카드는 null이다.
+  actorId   String? @map("actor_id") @db.Uuid
+  actorName String? @map("actor_name")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // 지원건별 최신 카드 — 목록 행·상세가 applicationId로 훑는다.
+  @@index([applicationId, createdAt(sort: Desc)])
+  @@map("reservation_messages")
+}
+
+enum ReservationMessageKind {
+  request // 캠페인 예약 요청 ([검수 완료] — 취소 철회 뒤 다시 검수할 때 포함)
+  change // 예약 변경 (요청 이후 이용 일시가 바뀜 — 참여 확정·체험 진행 중은 자동, 리턴 대기는 버튼)
+  cancel // 예약 취소 (요청 이후 지원이 취소됨 — 자동)
+}
+
+enum ReservationMessageStatus {
+  sent
+  failed
+  // 캠페인에 예약 담당자가 지정되지 않아 보내지 않은 카드. 담당자를 지정한 뒤
+  // [다시 보내기]로 보낸다.
+  unassigned
+  // 운영자가 버튼으로 보내기를 기다리는 카드. 리턴 대기 단계의 일정 변경은 자동으로
+  // 보내지 않는다(2026-11-20 운영팀 결정).
+  held
+  // 보내지 못한 채 무효가 된 카드. 예약 취소 카드가 나가기 전에 취소가 철회되면
+  // 담당자는 취소를 모르는 채 예약을 그대로 쥐고 있으므로 그 카드를 보내지 않는다.
+  voided
+}
+
+// 예약 현황 시트(구글 시트 「협찬_캠페인허브」)의 「카테고리」 드롭다운 값.
+enum ReservationSheetCategory {
+  tour // 투어
+  accommodation // 숙소
+  ticket // 티켓 (패스트트랙 포함)
+  vehicle // 차량
+  food // 맛집
+  spa // 스파 (마사지)
+  etc // 기타
+}
+
+// 지원건 하나가 예약 현황 시트에 올린 줄(1:1). [검수 완료] 창에서 운영자가 확인한 값을
+// 담아 두었다가 시트에 쓰고, 취소되면 그 줄을 지운다. 「예약완료」 체크박스는 시트가
+// 정본이다 — 크론이 읽어 completedAt에 옮겨 둘 뿐 우리가 시트에 쓰지 않는다
+// (src/lib/reservation-sheet.ts).
+//
+// 시트 칸 중 이용일·이름·지역은 쓰는 시점의 지원건 값이라 여기 담지 않고, 창에서 고칠 수
+// 있는 칸(활동명·카테고리·품목·예약 인원)만 담는다.
+model ReservationSheetRow {
+  id            String      @id @default(uuid()) @db.Uuid
+  application   Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  applicationId String      @unique @map("application_id") @db.Uuid
+
+  activityName String?                   @map("activity_name")
+  category     ReservationSheetCategory?
+  itemName     String                    @map("item_name")
+  // 예약 인원 — [검수 완료] 창에서 운영자가 확인한 값. 시트 「인원」과 예약 카드 인원은
+  // 이 값을 쓴다. 신청 인원(Application.numAdults·numChildren)과 다를 수 있다: 소아로
+  // 신청했지만 업장 기준으로는 유아인 경우처럼 예약할 때 바로잡는다(2026-11-20 요청).
+  // 신청 기록은 참여자가 낸 값이라 그대로 둔다. 유아는 신청서가 받지 않아 여기에만 있다.
+  numAdults    Int                       @map("num_adults")
+  numChildren  Int                       @map("num_children")
+  numInfants   Int                       @default(0) @map("num_infants")
+
+  status      ReservationSheetRowStatus
+  // 마지막 실패 사유(기술 메시지, 개인정보 없음). 성공하면 비운다.
+  error       String?
+  // 쓰기·지우기를 시도한 시각. 대기 건 선점(같은 줄을 두 번 쓰지 않게)에도 쓴다.
+  attemptedAt DateTime?                 @map("attempted_at")
+  syncedAt    DateTime?                 @map("synced_at")
+
+  // 시트의 「예약완료」가 체크돼 있는 동안의 값. 처음 체크를 본 시각이고, 해제되면 null.
+  // 어드민에 「예약 완료」로만 보여 준다 — 지원 상태는 바꾸지 않는다(2026-11-20 결정).
+  completedAt DateTime? @map("completed_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([status])
+  @@map("reservation_sheet_rows")
+}
+
+enum ReservationSheetRowStatus {
+  pending_insert // 시트에 쓸 차례(쓰기 실패 포함 — 크론이 다시 시도한다)
+  synced // 시트에 줄이 있다
+  pending_delete // 지원이 취소돼 시트에서 지울 차례
+  deleted // 시트에서 지웠다(취소 철회 뒤 다시 검수하면 pending_insert로 돌아간다)
+}
+
+// 지원건 하나가 Lark Base 「캠페인허브_예약요청」에 만든 레코드(1:1, 2026-11-30). 예약
+// 요청·변경·취소는 이 레코드로 전달된다 — 레코드가 생기거나 바뀌면 Base 자동화가 채널에
+// 알림을 보낸다(우리가 채널에 직접 보내지 않는다, 2026-11-30 운영팀 요청). 예약 담당자는
+// 다른 부서라 어드민 계정이 없거나 권한이 좁아 이 레코드로 확인한다. 구글 시트(전체 협찬
+// 현황 관리용)와 함께 기록한다(src/lib/reservation-lark-record.ts).
+//
+// 반영 결과(성공·실패)는 ReservationMessage 원장이 가진다. 여기는 다음 쓰기에 필요한 것만 둔다.
+model ReservationLarkRecord {
+  id            String      @id @default(uuid()) @db.Uuid
+  application   Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  applicationId String      @unique @map("application_id") @db.Uuid
+
+  // Lark 레코드 id(rec…)와 열기 링크. 처음 쓰기에 성공하면 채운다.
+  recordId  String? @map("record_id")
+  recordUrl String? @map("record_url")
+
+  // 첨부 서류로 올린 파일 — { 스토리지 경로: Lark file_token }. 다시 쓸 때 같은 파일을 또
+  // 올리지 않으려고 둔다. 지금 레코드에 붙어 있는 파일만 남긴다.
+  attachmentTokens Json @default("{}") @map("attachment_tokens")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("reservation_lark_records")
+}
+
+// 재제출로 밀려난 **이전 제출본**. 현재 제출은 ReturnContent 한 행이 들고 있고,
+// 여기에는 반려되어 교체된 과거 기록만 시간순으로 쌓인다 — 인플루언서가 무엇을 왜
+// 다시 내야 하는지 확인하고, 검수자가 이전 시도와 대조할 수 있게 한다.
+//
+// ReturnContent를 1:N으로 바꾸는 대신 별도 원장으로 둔 이유: "현재 제출"을 읽는
+// 경로가 여러 곳(마이페이지·어드민 목록·상세)인데 전부 `returnContent` 단일 관계를
+// 전제한다. 1:N으로 바꾸면 그 모든 곳이 최신 1건을 고르는 정렬을 떠안는다.
+//
+// **documents의 경로는 여기 남아 있는 한 스토리지에서 지우지 않는다** —
+// submittedDocumentPaths가 이 표까지 훑어 고아 판정에서 제외한다.
+model ReturnContentHistory {
+  id            String              @id @default(uuid()) @db.Uuid
+  application   Application         @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  applicationId String              @map("application_id") @db.Uuid
+  // 몇 번째 제출이었는지(1부터). 현재 제출은 max(attempt) + 1 이다.
+  attempt       Int
+  // 그때 제출한 후기 글들의 스냅샷. ReturnLink[] — ReturnContent.links와 같은 형태.
+  links         Json                @default("[]")
+  documents     Json                @default("[]")
+  // 그때 함께 낸 체험 사진·영상의 스냅샷. ReturnMedia[] — ReturnContent.media와 같은 형태.
+  media         Json                @default("[]")
+  submittedAt   DateTime            @map("submitted_at")
+  // 이 제출이 받은 검수 결과. 대개 rejected지만, 검수 전에 교체되는 경우도 있어
+  // 그때의 상태를 그대로 보존한다.
+  reviewStatus  ReturnContentStatus @map("review_status")
+  reviewNote    String?             @map("review_note")
+  reviewedAt    DateTime?           @map("reviewed_at")
+  archivedAt    DateTime            @default(now()) @map("archived_at")
+
+  @@index([applicationId, attempt])
+  @@map("return_content_history")
+}
+
+model ReturnContent {
+  id            String              @id @default(uuid()) @db.Uuid
+  application   Application         @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  applicationId String              @unique @map("application_id") @db.Uuid
+  // 제출한 후기 글들. ReturnLink[] JSON — 최소 1건, 최대 RETURN_LINK_MAX_COUNT건:
+  // [{ url, bannerInserted, captures: [{ path, name, size, mimeType }] }].
+  // 배열 순서 = 화면 순서.
+  //
+  // bannerInserted는 인플루언서 자기신고 — 그 글 본문에 공정위 표기 배너를 넣었는지.
+  // 우리가 외부 게시물을 크롤링해 검증할 수단이 없어(블로그가 이미지를 자기 CDN으로
+  // 미러링) 검수자가 실제 게시물과 대조하는 출발점으로만 쓴다. 재제출 시 매번 다시 받는다.
+  // captures는 상단 노출형 기자단의 노출 증빙 — documents와 같은 비공개 버킷 경로다.
+  //
+  // **자식 테이블이 아니라 JSON인 이유**: 링크를 관계형으로 질의할 요구가 없다(모든
+  // 사용처가 부모 행을 이미 쥔 상태로 읽는다). 검수 판정도 링크별이 아니라 제출 전체
+  // 단위다. 게다가 아래 이력은 되돌릴 수 없는 스냅샷이라 어차피 JSON이어야 하는데,
+  // 현재 제출만 관계형이면 같은 정보를 읽는 파서가 두 벌 생긴다.
+  // 링크별 검수 상태가 생기거나, URL로 조회해야 하거나, 링크 수가 수십 개로 늘면
+  // 그때 자식 테이블로 옮긴다.
+  links         Json                @default("[]")
+  status        ReturnContentStatus @default(submitted)
+  reviewNote    String?             @map("review_note")
+  // 리턴 제출 시 함께 받는 **정산 서류**. ReturnDocument[] JSON —
+  // [{ path, name, size, mimeType, docType }]. **URL이 아니라 비공개 버킷
+  // (paid-article-documents) 경로**를 담는다: 신분증·통장 사본이 섞이므로 공개
+  // URL을 만들면 링크를 아는 누구나 열 수 있다. 열람은 서버가 권한을 확인한 뒤
+  // 발급하는 5분 서명 URL로만 한다(createReturnDocumentUrlAction).
+  // 어떤 서류가 필수인지는 캠페인 타입이 정한다 — requiredReturnDocuments 참고.
+  // 체험단·이벤트·PRO는 빈 배열. 상단 노출 캡쳐는 여기가 아니라 links[i].captures에 있다.
+  documents     Json                @default("[]")
+  // 리턴 제출 시 함께 받는 **체험 사진·영상**. ReturnMedia[] JSON —
+  // [{ path, name, size, mimeType }]. 종류 필드가 없다 — mimeType이 곧 종류다
+  // (isVideoMedia). documents와 마찬가지로 **URL이 아니라 비공개 버킷 경로**지만
+  // 버킷이 다르다: return-experience-media(50MB·영상 허용). 정산 서류 쪽 5MB 제한을
+  // 풀지 않으려고 나눴다 — 자세한 사정은 prisma/sql/storage_buckets.ts.
+  //
+  // **체험단 계열 전용이고 선택 항목이다**(returnMediaAllowed = !isPaidArticle).
+  // 기자단의 상단 노출 이미지는 이 칸이 아니라 links[i].captures가 담당한다.
+  media         Json                @default("[]")
+  submittedAt   DateTime            @default(now()) @map("submitted_at")
+  reviewedAt    DateTime?           @map("reviewed_at")
+  // 검수 대기(submitted) 중에 제출자가 제출 내용을 고친 마지막 시각. 고친 적이 없으면 NULL.
+  // 수정은 회차를 늘리지 않고 이 행을 덮어쓴다(이력 미보관 — 2026-11-20 운영 결정).
+  // submittedAt도 함께 다시 찍으므로 「기한 경과 제출」 판정은 마지막 수정 기준이다.
+  // 이 값은 어드민 검수 화면의 「제출자 수정 …」 표시에만 쓴다. 새 제출(재제출)이
+  // 들어오면 NULL로 되돌린다.
+  editedAt      DateTime?           @map("edited_at")
+
+  // **현재 미사용** — 리턴 검수는 2026-11-03에 헤더 🔔에서 빠져 아무도 읽고 쓰지 않는다.
+  // 컬럼은 다시 넣을 때를 위해 남겨 두었고, 아래는 그때의 설계다.
+  //
+  // 헤더 🔔 「확인완료」. **ack을 applications가 아니라 여기에 두는 것이 핵심이다.**
+  // 재제출은 이 행을 덮어쓰면서 submittedAt을 반드시 다시 찍으므로(submitReturnContentAction),
+  // ack과 제출 시각이 같은 행에 놓이면 판정이 한 줄로 끝난다:
+  //   ackedAt IS NULL OR ackedAt < submittedAt
+  // 즉 **이전 제출본에 찍은 확인은 새 제출이 들어오는 순간 저절로 만료된다** —
+  // 쓰는 쪽이 ack을 지워주기를 기다리지 않는다(새 재제출 경로가 생겨도 안전하다).
+  // applications에 뒀다면 1차 제출을 확인한 뒤 재제출이 영영 안 보였다.
+  ackedAt   DateTime? @map("acked_at")
+  ackedById String?   @map("acked_by_id") @db.Uuid
+
+  // 운영팀 구글 시트(지역별 PQ/NHA/DA 탭) 자동 기록. src/lib/return-sheet-sync.ts.
+  // 검수 승인이 requestedAt을 찍고, 크론이 시트에 쓴 뒤 syncedAt을 찍는다 —
+  // 대기 = requestedAt IS NOT NULL AND syncedAt IS NULL.
+  // 승인 시점에 찍는 표시가 곧 "배포 이후 완료된 건만" 조건이다: 그 전에 완료된 행은
+  // requestedAt이 없어 대상이 되지 않는다(날짜 기준선 상수를 둘 필요가 없다).
+  // 승인 요청 자리에서 바로 쓰지 않고 크론이 쓰는 이유: 쓰는 주체가 하나여야 같은 건이
+  // 두 번 들어가지 않고, 구글·네이버가 잠깐 실패해도 다음 회차가 다시 시도한다.
+  sheetSyncRequestedAt DateTime? @map("sheet_sync_requested_at")
+  sheetSyncedAt        DateTime? @map("sheet_synced_at")
+
+  // 예약 현황 시트(「협찬_캠페인허브」)의 그 신청 줄에 게시물 주소를 채우는 대기열
+  // (2026-12-03 요청 — 블로그·인스타·유튜브/클립 칸). src/lib/reservation-sheet.ts.
+  // 위 지역별 탭 기록과 문서·크론이 달라 표시를 따로 둔다. 검수 승인이 requestedAt을 찍고,
+  // 예약 시트 크론이 칸을 채우거나(또는 채울 줄이 없어 건너뛰고) syncedAt을 찍는다.
+  // 배포 전에 승인된 건은 requestedAt이 없어 대상이 아니다.
+  reservationSheetLinksRequestedAt DateTime? @map("reservation_sheet_links_requested_at")
+  reservationSheetLinksSyncedAt    DateTime? @map("reservation_sheet_links_synced_at")
+
+  @@map("return_contents")
+}
+
+enum ReturnContentStatus {
+  submitted
+  approved
+  rejected
+}
+
+// 1:1 문의 — 인플루언서·입점사가 제출하고 admin이 답변. 답변은 inline
+// 컬럼(replyBody / repliedAt)으로 관리 — 한 문의당 답변 1개 모델이라
+// 별도 테이블을 만들 가치가 없음.
+model Inquiry {
+  id             String             @id @default(uuid()) @db.Uuid
+  // 작성자 (Profile FK). 본인만 자기 문의 조회 가능 — RLS도 동일.
+  authorId       String             @map("author_id") @db.Uuid
+  author         Profile            @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  category       InquiryCategory
+  title          String
+  // 평문 textarea. 공지·FAQ와 달리 rich-text가 필요한 흐름이 아님.
+  body           String
+  // 이 문의가 가리키는 지원내역. 마이페이지에서 "1:1 문의하기"로 넘어온 경우에만
+  // 채워진다(직접 작성한 문의는 null). 이용일 3일 이내라 직접 처리가 막힌 건과
+  // 업체 사정 재조율이 이 경로로 들어오는데, 링크가 없으면 운영자가 본문의
+  // 캠페인명을 읽고 지원내역에서 매번 찾아야 한다. 지원내역이 지워져도 문의는
+  // 남아야 하므로 SetNull.
+  applicationId  String?            @map("application_id") @db.Uuid
+  application    Application?       @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+  // 문의에 첨부한 참고자료 (최대 INQUIRY_ATTACHMENT_LIMIT개). InquiryAttachment[]
+  // 형태의 JSON 배열로, 서명 URL이 아니라 **비공개 버킷의 storage path**를 담는다
+  // — 서명 URL은 만료되므로 저장하면 얼마 못 가 죽는다. 열람 시점에 서버가
+  // 본인·admin 확인 후 짧은 서명 URL을 새로 발급한다. 제출 후 수정 불가.
+  attachments    Json?
+  // 답변 본문 — 답변 작성 시점에 repliedById/At도 함께 채움. 답변 완료 판정은
+  // 이 컬럼이 아니라 **repliedAt**으로 한다 — 답변 없이 닫는 완료처리가 있어서
+  // replyBody만 보면 완료처리 건이 영구히 미답변으로 집계된다.
+  replyBody      String?            @map("reply_body")
+  repliedAt      DateTime?          @map("replied_at")
+  repliedById    String?            @map("replied_by_id") @db.Uuid
+  // 답변 없이 닫은 사유(중복 문의 등). replyBody와 상호 배타 — 두 쓰기 액션이
+  // 서로를 null로 밀어서 "실답변인지 완료처리인지" 애매한 행이 생기지 않는다.
+  // 사용자에게는 사유별 고정 안내문이 답변 자리에 뜨고 note가 그 아래 붙는다.
+  resolution     InquiryResolution?
+  resolutionNote String?            @map("resolution_note")
+  // 어드민 목록에서만 숨긴다(실수로 올라온 문의 정리용). **사용자 조회는
+  // deletedAt을 보지 않는다** — 남이 쓴 글이 말없이 사라지는 편이 더 나쁘고,
+  // 사용자에게 닫힌 것으로 보여야 한다면 완료처리를 따로 하면 된다.
+  deletedAt      DateTime?          @map("deleted_at")
+  // repliedById와 같이 relation 없이 uuid만 — 표시에 쓰지 않는 감사 흔적이다.
+  deletedById    String?            @map("deleted_by_id") @db.Uuid
+  // 헤더 🔔 「확인완료」. 답변을 달면 repliedAt으로 저절로 빠지므로, 이 컬럼이
+  // 쓰이는 경우는 "봤는데 지금 답할 일이 아니다"뿐이다. 어드민 문의 목록의
+  // 답변대기 탭은 repliedAt만 보므로 **여기서 치워도 목록에는 그대로 남는다**.
+  // 답변 철회(reopenInquiryAction)는 이 값을 함께 비운다 — 다시 할 일이 된 건이
+  // 옛 확인에 가려지면 안 된다.
+  ackedAt        DateTime?          @map("acked_at")
+  ackedById      String?            @map("acked_by_id") @db.Uuid
+  createdAt      DateTime           @default(now()) @map("created_at")
+  updatedAt      DateTime           @updatedAt @map("updated_at")
+
+  @@index([authorId])
+  @@index([createdAt])
+  @@index([applicationId])
+  // 어드민 목록 3탭(답변대기/답변완료/삭제됨)의 where + 접수일 정렬을 한 번에 탄다.
+  @@index([deletedAt, repliedAt, createdAt])
+  @@map("inquiries")
+}
+
+// 1:1 문의 답변 템플릿 — 반복 문의에 쓰는 정형 답변. 어드민 상세의 답변 작성란에
+// 불러와 그 자리에서 고쳐 쓴다(불러온 뒤의 답변은 템플릿과 무관한 평문이다).
+// 운영팀 공용이다 — 개인별로 두면 담당자마다 같은 문구를 따로 만들고 고쳐야 한다.
+// 작성·수정자는 표시에 쓰지 않는 감사 흔적이라 relation 없이 uuid만 둔다.
+model InquiryReplyTemplate {
+  id          String   @id @default(uuid()) @db.Uuid
+  title       String
+  body        String
+  createdById String?  @map("created_by_id") @db.Uuid
+  updatedById String?  @map("updated_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("inquiry_reply_templates")
+}
+
+// 답변을 달지 않고 문의를 닫는 사유. 값 순서가 곧 완료처리 다이얼로그의 노출
+// 순서다(INQUIRY_RESOLUTIONS가 같은 순서를 따른다).
+enum InquiryResolution {
+  duplicate // 중복 문의
+  answered_elsewhere // 별도 채널로 답변 완료
+  other // 기타 — 메모 필수
+}
+
+// 2026-08-07 회의에서 7종으로 확정. 값 순서가 곧 셀렉트 노출 순서다
+// (INQUIRY_CATEGORIES가 같은 순서를 따른다).
+enum InquiryCategory {
+  campaign_apply // 캠페인 신청/선정
+  experience_use // 상품/체험 이용
+  booking_change // 예약 변경/취소
+  return_content // 콘텐츠 제출/가이드
+  payment // 원고료/정산
+  account // 계정/로그인
+  etc // 기타
+}
+
+// 공지사항 — admin 관리. BlockNote rich-text 본문 (캠페인 body와 동일).
+model Notice {
+  id          String   @id @default(uuid()) @db.Uuid
+  // per-locale (ko required; en/vi optional, fall back to ko at read)
+  titleKo     String   @map("title_ko")
+  titleEn     String?  @map("title_en")
+  titleVi     String?  @map("title_vi")
+  bodyKo      Json     @map("body_ko") // BlockNote block JSON
+  bodyEn      Json?    @map("body_en")
+  bodyVi      Json?    @map("body_vi")
+  // 상단 고정 (정렬 시 pinned가 true인 것이 먼저). 기본 false.
+  pinned      Boolean  @default(false)
+  // 게시 여부 — false면 사용자에게 노출 안 됨. 어드민은 모두 조회.
+  isPublished Boolean  @default(true) @map("is_published")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@index([isPublished, pinned, createdAt])
+  @@map("notices")
+}
+
+// FAQ — admin 관리. sortOrder가 정렬 기준 (낮은 숫자 먼저). 어드민 목록의 DnD가
+// 1부터 다시 매긴다.
+model Faq {
+  id          String       @id @default(uuid()) @db.Uuid
+  // per-locale (ko required; en/vi optional, fall back to ko at read)
+  questionKo  String       @map("question_ko")
+  questionEn  String?      @map("question_en")
+  questionVi  String?      @map("question_vi")
+  answerKo    Json         @map("answer_ko") // BlockNote block JSON
+  answerEn    Json?        @map("answer_en")
+  answerVi    Json?        @map("answer_vi")
+  sortOrder   Int          @default(0) @map("sort_order")
+  isPublished Boolean      @default(true) @map("is_published")
+  // 메인페이지 「캠페인 허브 이용 안내」 위젯의 대분류. null이면 위젯에서 '기타'로 묶인다.
+  // 대분류를 지우면 질문은 남고 '기타'로 돌아간다(SetNull).
+  categoryId  String?      @map("category_id") @db.Uuid
+  category    FaqCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+
+  @@index([isPublished, sortOrder])
+  @@index([categoryId])
+  @@map("faqs")
+}
+
+// FAQ 대분류 — 이용 안내 위젯 첫 화면의 버튼 목록. 위젯이 한국어 전용이라
+// (2026-11-30 운영 결정) 이름은 한국어 한 칸만 둔다. 정렬: sortOrder-asc → createdAt-asc.
+model FaqCategory {
+  id        String   @id @default(uuid()) @db.Uuid
+  // 위젯 버튼에 같은 이름이 둘 보이지 않게 유일. 액션이 먼저 검사하고, 동시 저장은
+  // 이 인덱스가 막는다(P2002).
+  name      String   @unique
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  faqs      Faq[]
+
+  @@index([sortOrder])
+  @@map("faq_categories")
+}
+
+// 사이트 전역 운영 설정 — 행 하나(id = 1)만 쓴다. 행이 없으면 각 컬럼의 기본값으로
+// 읽는다(마이그레이션에 데이터 INSERT를 넣지 않으므로 첫 저장 때 upsert로 생긴다).
+// 운영이 배포 없이 켜고 끄는 토글을 여기 컬럼으로 늘린다.
+model SiteSetting {
+  id              Int      @id @default(1)
+  // 메인페이지 「캠페인 허브 이용 안내」 위젯 노출. 기본은 꺼짐 — 배포 직후 운영팀이
+  // 대분류·답변을 준비한 뒤 켠다. 꺼져 있어도 관리자 계정에는 보인다(미리보기).
+  faqGuideEnabled Boolean  @default(false) @map("faq_guide_enabled")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@map("site_settings")
+}
+
+// 가입 시 휴대폰 인증을 위한 OTP 저장. 알리고로 알림톡/SMS 발송 후 코드
+// 입력 → 검증 흐름의 단기 저장소. 만료 5분, 시도 횟수 제한.
+// 인증 완료 후에도 row를 유지해 가입 폼이 verified=true 인지 확인할 때 사용.
+model PhoneVerification {
+  id              String    @id @default(uuid()) @db.Uuid
+  // 발급 대상 전화번호 (E.164 or local format, normalized 시 caller 책임)
+  phone           String
+  // 평문 6자리 OTP. 5분 만료라 해시 없이 단순화.
+  code            String
+  expiresAt       DateTime  @map("expires_at")
+  // 검증 통과 시점. NULL이면 미인증.
+  verifiedAt      DateTime? @map("verified_at")
+  // 무차별 시도 차단용 counter (검증 attempt마다 +1). 5회 초과 시 거절.
+  attempts        Int       @default(0)
+  createdAt       DateTime  @default(now()) @map("created_at")
+  // 인증에 성공한 브라우저에 발급한 1회용 토큰의 SHA-256. 토큰 원문은 httpOnly
+  // 쿠키로만 간다. "이 번호가 최근 인증됐다"가 아니라 "이 브라우저가 이 번호를
+  // 인증했다"를 확인하는 근거다(lib/auth/phone-verification.ts).
+  verifyTokenHash String?   @map("verify_token_hash")
+  // 발송을 요청한 IP의 HMAC. IP당 발송 한도 집계용이며 원문 IP는 남기지 않는다.
+  requesterIpHash String?   @map("requester_ip_hash")
+
+  // 발급 이력에서 가장 최근 verified row를 빠르게 조회.
+  @@index([phone, createdAt(sort: Desc)])
+  // IP당 발송 한도 집계.
+  @@index([requesterIpHash, createdAt])
+  // 서비스 전체 일일 발송량 집계.
+  @@index([createdAt])
+  @@map("phone_verifications")
+}
+
+// 어드민 회원 관리 변경 이력. 매너온도 수동 조정·관리자 메모 변경·블랙리스트
+// 등록/해제를 기록해 상세 페이지에서 감사(audit) 이력으로 보여준다. 행위자
+// 이름은 조회 편의를 위해 스냅샷으로 저장(profiles 조인 없이 표시). detail은
+// action별 부가정보(예: manner_score_adjust → { from, to, reason }).
+model MemberAuditLog {
+  id        String            @id @default(uuid()) @db.Uuid
+  // 대상 회원(influencer) profile id.
+  profileId String            @map("profile_id") @db.Uuid
+  // 수행한 관리자 profile id + 이름 스냅샷.
+  actorId   String            @map("actor_id") @db.Uuid
+  actorName String            @map("actor_name")
+  action    MemberAuditAction
+  detail    Json?
+  createdAt DateTime          @default(now()) @map("created_at")
+
+  @@index([profileId, createdAt(sort: Desc)])
+  @@map("member_audit_logs")
+}
+
+enum MemberAuditAction {
+  manner_score_adjust
+  memo_update
+  blacklist_add
+  blacklist_remove
+  // 회원 본인이 마이페이지에서 바꾼 연락처. 이 둘만 actorId === profileId다.
+  phone_change
+  contact_email_change
+}
+
+// Banner shown on the public home page carousel. Admin-managed only —
+// no user/brand-created banners. Images live in Supabase Storage
+// (bucket: banners); imageUrl holds the public URL.
+model Banner {
+  id        String   @id @default(uuid()) @db.Uuid
+  // Internal-only label, not shown to users. Helps admin distinguish
+  // similar-looking banners in the management list.
+  title     String
+  imageUrl  String   @map("image_url")
+  // Optional click-through destination (relative path or full URL).
+  linkUrl   String?  @map("link_url")
+  // Ascending — lower numbers render first in the carousel.
+  sortOrder Int      @default(0) @map("sort_order")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([isActive, sortOrder])
+  @@map("banners")
+}
+
+// Admin-curated campaign carousel. Each carousel is a titled section
+// ("추천 캠페인", "다낭 숙소 특집", …) holding an ordered list of campaigns picked
+// by the admin. Replaces the old auto "추천 캠페인" (active campaigns by deadline).
+//
+// 어디에 걸리는지는 `city`가 정한다 — **NULL이면 메인(홈)**, 값이 있으면 그 도시의
+// 목록 페이지(/cities/[city]) 상단. 별도 모델로 가르지 않은 이유: 제목·정렬·활성
+// 토글·핀 목록이 완전히 같아서 모델을 쪼개면 액션·쿼리·어드민 화면이 두 벌이 된다.
+model HomeCarousel {
+  id        String   @id @default(uuid()) @db.Uuid
+  // NULL = 메인(홈). 도시 목록 페이지에 걸 캐러셀만 값을 갖는다.
+  city      City?
+  // Section heading shown to users above the carousel — per-locale (ko required;
+  // en/vi optional, fall back to ko at read).
+  titleKo   String   @map("title_ko")
+  titleEn   String?  @map("title_en")
+  titleVi   String?  @map("title_vi")
+  // Ascending — lower numbers render first on the home page.
+  sortOrder Int      @default(0) @map("sort_order")
+  // False = hidden from the home page without deleting (keeps the curation).
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  items HomeCarouselItem[]
+
+  // 읽기는 항상 "이 범위(메인 또는 한 도시)의 활성 캐러셀을 순서대로"다.
+  @@index([city, isActive, sortOrder])
+  @@map("home_carousels")
+}
+
+// Join row pinning a Campaign into a HomeCarousel at a chosen position. A
+// campaign may appear in several carousels but only once per carousel.
+model HomeCarouselItem {
+  id         String       @id @default(uuid()) @db.Uuid
+  carousel   HomeCarousel @relation(fields: [carouselId], references: [id], onDelete: Cascade)
+  carouselId String       @map("carousel_id") @db.Uuid
+  campaign   Campaign     @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  campaignId String       @map("campaign_id") @db.Uuid
+  // Ascending — order of the campaign within its carousel.
+  sortOrder  Int          @default(0) @map("sort_order")
+  createdAt  DateTime     @default(now()) @map("created_at")
+
+  @@unique([carouselId, campaignId])
+  @@index([carouselId, sortOrder])
+  @@map("home_carousel_items")
+}

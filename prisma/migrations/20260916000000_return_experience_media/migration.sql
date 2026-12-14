@@ -1,0 +1,2 @@
+ALTER TABLE "return_contents" ADD COLUMN IF NOT EXISTS "media" JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE "return_content_history" ADD COLUMN IF NOT EXISTS "media" JSONB NOT NULL DEFAULT '[]';

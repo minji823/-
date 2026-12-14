@@ -1,0 +1,79 @@
+keys,한국어,영어,베트남어,비고
+campaign.backToList,캠페인 목록으로,Back to Campaigns,Danh sách chiến dịch,
+campaign.introduction,소개,Introduction,Giới thiệu,
+campaign.detailsProvided,제공 내역,Benefits,Quyền lợi,
+campaign.contentGuide,콘텐츠 가이드,Content guide,Hướng dẫn nội dung,
+campaign.requiredKeywords,필수 삽입 키워드,Required insertion keywords,Từ khóa chèn bắt buộc,제목 자동 검사 대상
+campaign.requiredHashtags,필수 삽입 해시태그,Required hashtags,Hashtag bắt buộc,표시 전용 (제목 검사 안 함)
+campaign.requiredLinks,필수 삽입 링크,Required insert link,Liên kết bắt buộc,
+campaign.visitReservation,방문 및 예약 안내,Visit & reservation info,Thông tin ghé thăm & đặt chỗ,체험단 계열 전용 (전 테마)
+campaign.mapLocation,위치,Location,Vị trí,맛집&마사지 테마 지도
+campaign.importantNotes,유의사항,Important notes,Lưu ý quan trọng,
+campaign.notesBody,"체험은 선정된 인플루언서 본인만 참여 가능하며, 양도 및 대리 체험은 불가능합니다.
+
+예약 변경 및 취소는 체험일 기준 3일 전까지만 가능하며, 이후 취소 및 노쇼 발생 시 페널티가 적용됩니다.
+
+가이드 전달 후 일정 기간 내 포스팅이 업로드 되지 않거나 미 발행 시 협찬 상품 비용이 청구될 수 있습니다.
+
+게시물은 업로드일 기준 최소 1년 간 유지되어야 하며, 임의 삭제 또는 비공개 전환 시 동일한 페널티가 적용됩니다.
+
+사진 및 원고는 성의 있게 작성되어야 하며, 가이드 기준에 미달하는 경우 수정 또는 재 업로드 요청이 진행될 수 있습니다.
+
+광고 표기 및 필수 키워드는 반드시 가이드에 맞춰 작성해주시기 바랍니다.
+
+업체 및 브랜드에 대한 과도한 비방, 허위 내용, 협의 되지 않은 조건 변경 내용은 게시가 제한될 수 있습니다.","Participation in the experience is restricted to the selected influencer only; transfers and proxy experiences are not permitted.
+
+Reservation changes and cancellations are only allowed up to 3 days prior to the experience date. Penalties will apply for cancellations or no-shows occurring after this period.
+
+If a post is not uploaded or published within a certain period after the guidelines are provided, the cost of the sponsored product may be charged.
+
+Posts must remain for at least one year from the upload date, and the same penalties will apply for unauthorized deletion or switching to private.
+
+Photos and content must be written with sincerity. If they fail to meet the guideline standards, a request for revision or re-upload may be made.
+
+Please ensure that advertisement disclosures and required keywords are written strictly in accordance with the guidelines.
+
+Posts containing excessive slander against companies or brands, false information, or unagreed-upon changes to terms may be restricted.","Việc tham gia trải nghiệm chỉ dành riêng cho người có ảnh hưởng được chọn; việc chuyển nhượng và trải nghiệm thông qua người trung gian không được phép.
+
+Việc thay đổi và hủy đặt chỗ chỉ được phép tối đa 3 ngày trước ngày diễn ra trải nghiệm. Phí phạt sẽ được áp dụng đối với các trường hợp hủy hoặc không tham gia sau thời gian này.
+
+Nếu bài đăng không được tải lên hoặc đăng tải trong một khoảng thời gian nhất định sau khi các hướng dẫn được cung cấp, chi phí của sản phẩm được tài trợ có thể sẽ bị tính phí.
+
+Bài đăng phải được giữ lại ít nhất một năm kể từ ngày tải lên, và các hình phạt tương tự sẽ được áp dụng đối với việc xóa trái phép hoặc chuyển sang chế độ riêng tư.
+
+Ảnh và nội dung phải được viết một cách chân thành. Nếu chúng không đáp ứng các tiêu chuẩn hướng dẫn, yêu cầu chỉnh sửa hoặc tải lên lại có thể được đưa ra.
+
+Vui lòng đảm bảo rằng các thông báo quảng cáo và từ khóa bắt buộc được viết đúng theo hướng dẫn.
+
+Các bài đăng có nội dung phỉ báng quá mức đối với các công ty hoặc thương hiệu, thông tin sai lệch hoặc thay đổi điều khoản không được thỏa thuận có thể bị hạn chế.",
+campaign.applicationPeriod,신청기간,Application period,Thời gian nộp đơn,
+campaign.alwaysOpen,상시모집,Regular recruitment,Tuyển dụng thường xuyên,
+campaign.announceDate,선정자 발표일,Announcement of selected candidates,Thông báo về các ứng viên được chọn,
+campaign.announceAlimtalkNote,이용일 1~2주 전,1–2 weeks before the visit date,1–2 tuần trước ngày sử dụng,상시모집 캠페인의 선정자 발표일 자리 / 검수 필요 (AI 초벌 번역)
+campaign.contentPeriod,콘텐츠 등록기간,Content registration period,Thời gian đăng ký nội dung,
+campaign.contentPeriodRule,체험 완료 후 {days}일 이내,Within {days} days of completing the experience,Trong vòng {days} ngày sau khi hoàn thành trải nghiệm,마감은 리턴 대기 전환일 기준 / 검수 필요 (AI 초벌 번역)
+campaign.contentPeriodRulePaid,발행 가능일로부터 {days}일 이내,Within {days} days of the publication start date,Trong vòng {days} ngày kể từ ngày có thể đăng bài,기자단 / 검수 필요 (AI 초벌 번역)
+campaign.visitPeriod,이용 가능 기간,Available period,Thời gian có thể sử dụng,신청 폼의 이용 희망일로 고를 수 있는 구간
+campaign.visitPeriodExcluded,일부 날짜 제외,Some dates unavailable,Một số ngày không khả dụng,이용 불가 날짜가 있을 때만
+campaign.visitPeriodLeadNote,신청일 기준 {days}일 뒤 날짜부터 예약할 수 있습니다,Bookings open from {days} days after the application date,Có thể đặt lịch từ {days} ngày sau ngày đăng ký,이용 가능 기간 행 아래 / 신청 하한(오늘+4일) 안내 / 검수 필요 (AI 초벌 번역)
+campaign.closedNoDatesNote,예약 가능한 날짜가 남아 있지 않아 마감되었습니다. 예약은 오늘로부터 {days}일 뒤 날짜부터 가능합니다.,Closed because no bookable dates remain. Bookings are only accepted for dates at least {days} days from today.,Đã đóng vì không còn ngày nào có thể đặt. Chỉ nhận đặt lịch cho các ngày cách hôm nay ít nhất {days} ngày.,고를 날짜가 없어 파생 마감된 캠페인의 신청 버튼 아래 / 검수 필요 (AI 초벌 번역)
+campaign.recruitCount,모집 인원,Recruitment spots,Số lượng tuyển dụng,
+campaign.currentApplicants,현재 지원자,Current applicants,Các ứng viên hiện tại,
+campaign.progressRate,모집 진행률,Recruitment progress rate,Tốc độ tiến độ tuyển dụng,
+campaign.loginAndApply,로그인하고 지원하기,Log in and apply,Đăng nhập và ứng tuyển,
+campaign.apply,지원하기,Apply,Ứng tuyển,
+campaign.peopleUnit,명,Number of people,Số người,
+campaign.peopleCount,{count}명,{count} people,{count} người,검수 필요 (AI 초벌 번역)
+campaign.feeSection,원고료,Manuscript fee,Phí bản thảo,검수 필요 (AI 초벌 번역)
+campaign.cardFee,원고료 {amount},Manuscript fee {amount},Phí bản thảo {amount},검수 필요 (AI 초벌 번역) / 카드용 — 금액은 formatPaidArticleFee
+campaign.feeBadge,원고료,Manuscript fee,Phí bản thảo,검수 필요 (AI 초벌 번역) / 원고료를 지급하는 체험단·PRO 카드·상세 라벨
+campaign.applicationConditions,신청 조건,Application requirements,Điều kiện đăng ký,검수 필요 (AI 초벌 번역)
+campaign.deletedReadOnly,삭제된 캠페인 (읽기 전용),Deleted campaign (read-only),Chiến dịch đã xóa (chỉ đọc),검수 필요 (AI 초벌 번역)
+campaign.applyDialogDescription,아래 정보를 입력하여 캠페인에 지원하세요,Fill in the details below to apply for this campaign.,Điền thông tin bên dưới để đăng ký chiến dịch này.,검수 필요 (AI 초벌 번역)
+campaign.influencerOnly,인플루언서 계정만 신청 가능합니다,Only influencer accounts can apply.,Chỉ tài khoản nhà sáng tạo mới có thể đăng ký.,검수 필요 (AI 초벌 번역)
+campaign.finishSignupToApply,가입을 완료하고 지원하기,Finish signing up to apply,Hoàn tất đăng ký để ứng tuyển,검수 필요 (AI 초벌 번역)
+campaign.collapse,접기,Collapse,Thu gọn,검수 필요 (AI 초벌 번역)
+campaign.expand,전체보기,View all,Xem tất cả,검수 필요 (AI 초벌 번역)
+campaign.detailImageAlt,{title} 상세 이미지 {index},{title} detail image {index},Hình ảnh chi tiết {title} {index},검수 필요 (AI 초벌 번역)
+campaign.mapLinkHint,구글맵에서 장소를 찾은 뒤 [공유] → [링크 복사]한 주소를 붙여 넣어 주세요.,"Find the place in Google Maps, tap [Share] → [Copy link], and paste the link here.","Tìm địa điểm trên Google Maps, nhấn [Chia sẻ] → [Sao chép đường liên kết] rồi dán liên kết vào đây.",검수 필요 (AI 초벌 번역)
+campaign.mapLinkInvalid,구글맵 링크를 입력해 주세요.,Please enter a Google Maps link.,Vui lòng nhập liên kết Google Maps.,검수 필요 (AI 초벌 번역)

@@ -1,0 +1,231 @@
+@import './fonts.css';
+@import './tailwind.css';
+@import './theme.css';
+
+/* Chrome/Safari autofill detection hook. Autofilling a controlled <input>
+   doesn't always fire React's onChange (notably on page load), leaving DOM
+   value and React state out of sync. We attach a no-op animation to the
+   :-webkit-autofill state so an `animationstart` event fires; the signup form
+   listens for `onAutoFillStart` and re-reads the DOM value into state. */
+@keyframes onAutoFillStart {
+  from {
+    /* no-op */
+  }
+  to {
+    /* no-op */
+  }
+}
+input:-webkit-autofill {
+  animation-name: onAutoFillStart;
+  animation-duration: 0.001s;
+}
+
+/* 숫자 입력칸의 브라우저 기본 스피너(오른쪽 위/아래 화살표)를 숨긴다.
+   값을 1씩 올리려고 조준하기엔 너무 작고, 폭을 좁혀 숫자를 가리는 데다, 옆의 휠
+   스크롤 사고(ui/input.tsx)와 같은 뿌리의 불편함이다. 입력은 키보드로 한다.
+   -moz-appearance는 Firefox, ::-webkit-*-spin-button은 Chrome/Safari. */
+input[type='number'] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  appearance: none;
+  margin: 0;
+}
+
+/* 👑 PRO 네비 항목의 별빛 반짝임 (PublicShell의 GNB·모바일 메뉴). PRO는 나머지
+   캠페인 타입과 성격이 달라 구분선으로 떼어 놓았는데, 그 위에 시선을 한 번 더
+   끌어주는 장치다.
+   한 주기에서 대부분은 꺼져 있고 짧게 한 번 떴다 사라진다. 별 셋의 딜레이를
+   어긋나게 줘서 한 번에 하나씩만 반짝이게 했다 — 셋이 같이 켜지면 반짝임이
+   아니라 그냥 켜진 장식으로 보인다. */
+@keyframes proTwinkle {
+  0%,
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(0.2) rotate(0deg);
+  }
+  85% {
+    opacity: 1;
+    transform: scale(1) rotate(90deg);
+  }
+}
+
+.pro-sparkles {
+  position: relative;
+}
+
+.pro-sparkle {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+  /* 왕관 이모지와 같은 금색 계열. */
+  background: #fbbf24;
+  /* 4갈래 별 — 오목한 변을 준 다각형이라 원형 점이 아니라 별빛으로 읽힌다. */
+  clip-path: polygon(50% 0%, 60% 40%, 100% 50%, 60% 60%, 50% 100%, 40% 60%, 0% 50%, 40% 40%);
+  animation: proTwinkle 3.6s ease-in-out infinite;
+}
+
+/* 크기·위치·시차를 셋 다 다르게 준다. 규칙적으로 보이면 반짝임이 아니라
+   깜빡이는 표시등처럼 느껴진다. */
+.pro-sparkle-a {
+  top: 3px;
+  left: 5px;
+  width: 12px;
+  height: 12px;
+  animation-delay: 0s;
+}
+
+.pro-sparkle-b {
+  top: 45%;
+  right: 9px;
+  width: 10px;
+  height: 10px;
+  animation-delay: 0.1s;
+}
+
+.pro-sparkle-c {
+  bottom: 4px;
+  left: 42%;
+  width: 8px;
+  height: 8px;
+  animation-delay: 0.4s;
+}
+
+/* 모션 최소화를 켠 사용자에게는 움직이는 장식을 띄우지 않는다. */
+@media (prefers-reduced-motion: reduce) {
+  .pro-sparkle {
+    display: none;
+  }
+}
+
+/* CampaignBodyView renders BlockNote on the SERVER, so it can't set
+   data-color-scheme from the active theme the way the client BlockNoteView did
+   (next-themes keeps the choice in localStorage). next-themes does put `.dark`
+   on <html> before first paint, so we re-declare BlockNote's dark palette off
+   that instead — no flash, no client JS.
+
+   These are a verbatim copy of `.bn-root[data-color-scheme=dark]` from
+   @blocknote/shadcn/dist/style.css (all 33 tokens, not a hand-picked subset, so
+   the rendering matches the previous client view exactly). Re-copy them if
+   @blocknote/shadcn is upgraded. */
+html.dark .campaign-body .bn-root {
+  --bn-colors-editor-text: #cfcfcf;
+  --bn-colors-editor-background: #1f1f1f;
+  --bn-colors-menu-text: #cfcfcf;
+  --bn-colors-menu-background: #1f1f1f;
+  --bn-colors-tooltip-text: #cfcfcf;
+  --bn-colors-tooltip-background: #161616;
+  --bn-colors-hovered-text: #cfcfcf;
+  --bn-colors-hovered-background: #161616;
+  --bn-colors-selected-text: #cfcfcf;
+  --bn-colors-selected-background: #0f0f0f;
+  --bn-colors-disabled-text: #3f3f3f;
+  --bn-colors-disabled-background: #161616;
+  --bn-colors-shadow: #0f0f0f;
+  --bn-colors-border: #161616;
+  --bn-colors-side-menu: #7f7f7f;
+  --bn-colors-highlights-gray-text: #bebdb8;
+  --bn-colors-highlights-gray-background: #9b9a97;
+  --bn-colors-highlights-brown-text: #8e6552;
+  --bn-colors-highlights-brown-background: #64473a;
+  --bn-colors-highlights-red-text: #ec4040;
+  --bn-colors-highlights-red-background: #be3434;
+  --bn-colors-highlights-orange-text: #e3790d;
+  --bn-colors-highlights-orange-background: #b7600a;
+  --bn-colors-highlights-yellow-text: #dfab01;
+  --bn-colors-highlights-yellow-background: #b58b00;
+  --bn-colors-highlights-green-text: #6b8b87;
+  --bn-colors-highlights-green-background: #4d6461;
+  --bn-colors-highlights-blue-text: #0e87bc;
+  --bn-colors-highlights-blue-background: #0b6e99;
+  --bn-colors-highlights-purple-text: #8552d7;
+  --bn-colors-highlights-purple-background: #6940a5;
+  --bn-colors-highlights-pink-text: #da208f;
+  --bn-colors-highlights-pink-background: #ad1a72;
+}
+
+/* Read-only BlockNote view used on /campaigns/[id]. The editor reserves
+   horizontal padding for its side menu / drag handles; with those disabled
+   it just looks like dead margin, so we collapse it to 0. The editable
+   form view keeps just enough padding for the drag handle. */
+.campaign-body .bn-container,
+.campaign-body .bn-editor,
+.campaign-body .ProseMirror {
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+.campaign-body .bn-block-outer {
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+/* 모바일 가로 넘침 방지: 이미지는 컨테이너 폭에 맞추고, 긴 토큰(URL 등)은
+   강제 줄바꿈한다. 표 등 폭이 큰 블록은 .campaign-body의 overflow-x-auto가 받는다. */
+.campaign-body img {
+  max-width: 100%;
+  height: auto;
+}
+.campaign-body .bn-block-content {
+  overflow-wrap: anywhere;
+}
+
+/* Editable variant inside CampaignForm. BlockNote's default
+   horizontal padding (~54px each side) is heavy compared to the rest of
+   the shadcn form; tighten the right side (no handles there) and keep
+   the left side wide enough for the slimmed side menu to breathe. */
+.campaign-body-editor .bn-editor,
+.campaign-body-editor .ProseMirror {
+  padding-left: 56px !important;
+  padding-right: 16px !important;
+}
+
+/* Slim the side menu (drag handle + "+ add block"). Default shadcn icon
+   button is h-9 w-9 (~36px) which feels chunky next to compact form
+   controls. The svg child gets matching shrink so the icon doesn't
+   look stranded in an oversized button. */
+.campaign-body-editor .bn-side-menu {
+  gap: 0;
+}
+.campaign-body-editor .bn-side-menu button {
+  width: 22px !important;
+  height: 22px !important;
+  min-width: 22px !important;
+  padding: 0 !important;
+}
+.campaign-body-editor .bn-side-menu svg {
+  width: 14px !important;
+  height: 14px !important;
+}
+
+/* Match the body font sizing to the surrounding shadcn form so the
+   editor doesn't feel like a different surface. Headings stay
+   proportional via BlockNote's relative em sizing.
+
+   .campaign-body-text is the same sizing for the plain-text sections of
+   /campaigns/[id] (소개, 관리자 추가 섹션) — they sit between rich-text
+   sections, so the paragraph size has to be declared once here rather than
+   duplicated as a utility class per call site. */
+.campaign-body .ProseMirror,
+.campaign-body-editor .ProseMirror,
+.campaign-body-text {
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+
+/* FAQ guide widget (FaqGuidePanel) answer card. The card supplies the tinted
+   background and padding, so the BlockNote surface goes transparent instead of
+   painting a white box inside it. The answer reads one step below the 15px
+   question heading, in a slightly softer tone, so question and answer are
+   distinguishable at a glance. The extra .bn-container out-specifies the
+   dark-mode token block (`html.dark .campaign-body .bn-root`, 0-3-1), so both
+   themes get the card tint. */
+.faq-guide-answer .campaign-body .bn-root.bn-container {
+  --bn-colors-editor-background: transparent;
+  --bn-colors-editor-text: color-mix(in oklab, var(--foreground) 82%, transparent);
+}
+.faq-guide-answer .campaign-body .ProseMirror {
+  font-size: 0.875rem;
+}

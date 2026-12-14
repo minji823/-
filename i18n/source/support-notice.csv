@@ -1,0 +1,6 @@
+keys,한국어,영어,베트남어,비고
+support.notice.title,공지사항,Announcement,Thông báo,
+support.notice.description,서비스 운영 관련 안내사항입니다.,This is an announcement regarding service operation.,Đây là thông báo liên quan đến hoạt động dịch vụ.,
+support.notice.empty,등록된 공지사항이 없습니다.,There are no registered notices.,Không có thông báo nào được đăng ký.,
+support.notice.pinned,상단 고정,Pinned,Đã ghim,검수 필요 (AI 초벌 번역)
+support.notice.listBackTo,공지사항 목록으로,Back to notices,Danh sách thông báo,검수 필요 (AI 초벌 번역)

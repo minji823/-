@@ -1,0 +1,29 @@
+@import 'tailwindcss' source(none);
+@source '../**/*.{js,ts,jsx,tsx}';
+
+@import 'tw-animate-css';
+
+/* `prose` 클래스로 마크다운 본문(/terms, /privacy 등)에 기본 타이포그래피 적용. */
+@plugin "@tailwindcss/typography";
+
+/* 콘텐츠 최대 폭을 1280px로 통일. Tailwind 기본 `container`는 브레이크포인트별로
+   max-width가 커져 2xl(≥1536)에서 1536px까지 벌어지는데, 디자인(Figma) 기준은
+   데스크톱 1440 프레임·콘텐츠 1280이라 큰 모니터에서 코드가 더 넓어지는 불일치가
+   있었다. width:100%로 유동, 1280(80rem)에서 캡 → 헤더/전 페이지 콘텐츠가 어느
+   해상도에서도 최대 1280 중앙정렬로 디자인과 일치. (코드는 `container mx-auto px-4`로
+   중앙정렬·패딩을 명시하므로 여기선 폭만 정의.) */
+@utility container {
+  width: 100%;
+  max-width: 80rem;
+}
+
+/* 어드민 목록 표 전용 폭. 지원내역·캠페인 표는 칼럼이 9~11개(1340~1430px)라
+   콘텐츠 폭 1280 안에서는 어떤 모니터에서도 가로 스크롤이 나고, 그 때문에 작업
+   칼럼을 sticky로 띄워야 했다. 그렇다고 뷰포트를 꽉 채우면 광폭 모니터에서 시선
+   이동이 과해진다. 1600(100rem)에서 캡 → 일반적인 노트북·모니터에서는 스크롤 없이
+   들어가고, 그보다 넓은 화면에서는 중앙정렬로 남는 폭을 버린다.
+   표 바깥(페이지 헤더·통계·필터)은 그대로 `container`(1280)를 쓴다. */
+@utility container-table {
+  width: 100%;
+  max-width: 100rem;
+}

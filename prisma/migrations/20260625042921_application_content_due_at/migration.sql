@@ -1,0 +1,15 @@
+ALTER TABLE "applications" ADD COLUMN     "content_due_at" TIMESTAMP(3);
+
+ALTER TABLE "banners" ALTER COLUMN "id" DROP DEFAULT;
+
+ALTER TABLE "faqs" ALTER COLUMN "id" DROP DEFAULT;
+
+ALTER TABLE "home_carousel_items" ALTER COLUMN "id" DROP DEFAULT;
+
+ALTER TABLE "home_carousels" ALTER COLUMN "id" DROP DEFAULT;
+
+ALTER TABLE "inquiries" ALTER COLUMN "id" DROP DEFAULT;
+
+ALTER TABLE "notices" ALTER COLUMN "id" DROP DEFAULT;
+
+ALTER TABLE "phone_verifications" ALTER COLUMN "id" DROP DEFAULT;
